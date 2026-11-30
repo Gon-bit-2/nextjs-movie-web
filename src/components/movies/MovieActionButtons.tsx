@@ -1,9 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, Heart, Plus, Share2 } from 'lucide-react';
+import { Check, FolderPlus, Heart, Plus, Share2 } from 'lucide-react';
 import type { Movie } from '@/types';
 import { usePersonalization } from '@/hooks/usePersonalization';
+import AddToCollectionModal from '@/components/collections/AddToCollectionModal';
 
 interface MovieActionButtonsProps {
   movie: Movie;
@@ -21,6 +22,7 @@ export default function MovieActionButtons({
 }: MovieActionButtonsProps) {
   const { isSaved, isLiked, toggleSaved, toggleLike } = usePersonalization();
   const [copied, setCopied] = useState(false);
+  const [collectionModalOpen, setCollectionModalOpen] = useState(false);
 
   const saved = isSaved(movie.slug);
   const liked = isLiked(movie.slug);
@@ -77,6 +79,18 @@ export default function MovieActionButtons({
         {showLabels && <span>{liked ? 'Đã thích' : 'Yêu thích'}</span>}
       </button>
 
+      {showLabels && (
+        <button
+          type="button"
+          onClick={() => setCollectionModalOpen(true)}
+          aria-label="Thêm vào bộ sưu tập cá nhân"
+          className="inline-flex items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white backdrop-blur-md transition hover:border-white/30 hover:bg-white/20"
+        >
+          <FolderPlus className="h-4 w-4 text-[#E50914]" />
+          <span>Bộ sưu tập</span>
+        </button>
+      )}
+
       {showShare && (
         <button
           type="button"
@@ -89,6 +103,10 @@ export default function MovieActionButtons({
           {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Share2 className="h-4 w-4" />}
           {showLabels && <span>{copied ? 'Đã chép link' : 'Chia sẻ'}</span>}
         </button>
+      )}
+
+      {collectionModalOpen && (
+        <AddToCollectionModal movie={movie} onClose={() => setCollectionModalOpen(false)} />
       )}
     </div>
   );

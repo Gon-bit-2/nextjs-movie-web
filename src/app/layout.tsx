@@ -4,6 +4,7 @@ import './globals.css';
 import Header from '@/components/layout/Header';
 import Footer from '@/components/layout/Footer';
 import MobileBottomNav from '@/components/layout/MobileBottomNav';
+import { AuthProvider } from '@/components/auth/AuthProvider';
 import { getCountries, getGenres } from '@/lib/services/movie';
 import { getSiteUrl } from '@/lib/config/site';
 import { FALLBACK_GENRES, FEATURED_COUNTRIES } from '@/config/navigation';
@@ -66,10 +67,12 @@ export default async function RootLayout({
       <body
         className={`${beVietnamPro.variable} ${oswald.variable} bg-[#0A0A0D] text-[#F2F2F5] antialiased`}
       >
-        <Header genres={genres} countries={countries} />
-        <main className="min-h-screen pb-16 lg:pb-0">{children}</main>
-        <Footer genres={genres.slice(0, 8)} countries={countries.slice(0, 8)} />
-        <MobileBottomNav />
+        <AuthProvider>
+          <Header genres={genres} countries={countries} />
+          <main className="min-h-screen pb-16 lg:pb-0">{children}</main>
+          <Footer genres={genres.slice(0, 8)} countries={countries.slice(0, 8)} />
+          <MobileBottomNav />
+        </AuthProvider>
       </body>
     </html>
   );

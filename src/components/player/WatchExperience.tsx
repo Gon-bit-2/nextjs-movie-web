@@ -26,6 +26,7 @@ import {
 } from '@/lib/player/server-preference';
 import { usePersonalization } from '@/hooks/usePersonalization';
 import MovieCard from '@/components/common/MovieCard';
+import MovieCommunitySection from '@/components/movies/MovieCommunitySection';
 import VideoPlayer from './VideoPlayer';
 import EpisodePanel from './EpisodePanel';
 import { formatDurationTime } from './useVidstackHls';
@@ -506,6 +507,15 @@ export default function WatchExperience({
             </div>
           )}
         </section>
+
+        {/* Bình luận theo đúng tập đang xem */}
+        <div className="mx-3 sm:mx-0">
+          <MovieCommunitySection
+            movieSlug={movie.slug}
+            movieName={movie.name}
+            currentEpisodeLabel={currentEpisode?.name}
+          />
+        </div>
 
         {/* Phim đề xuất tương tự */}
         {relatedMovies.length > 0 && (

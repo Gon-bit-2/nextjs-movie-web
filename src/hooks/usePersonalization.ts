@@ -10,6 +10,7 @@ import {
   PLAYER_PREFS_KEY,
   RECENT_SEARCHES_KEY,
   WATCH_PROGRESS_KEY,
+  acknowledgeSavedMovieEpisode,
   clearAllWatchProgress,
   clearRecentSearches,
   getLikes,
@@ -114,6 +115,7 @@ function getStorageVersion(): string {
 export function usePersonalization(): PersonalizationState & {
   toggleSaved: (movie: Movie) => boolean;
   removeSaved: (slug: string) => void;
+  acknowledgeEpisode: (slug: string, latestEpisode: string) => void;
   toggleLike: (movieOrSlug: Movie | string) => boolean;
   removeProgress: (slug: string) => void;
   clearAllProgress: () => void;
@@ -128,6 +130,9 @@ export function usePersonalization(): PersonalizationState & {
   const toggleSaved = useCallback((movie: Movie) => toggleSavedMovie(movie), []);
   const removeSaved = useCallback((slug: string) => {
     removeSavedMovie(slug);
+  }, []);
+  const acknowledgeEpisode = useCallback((slug: string, latestEpisode: string) => {
+    acknowledgeSavedMovieEpisode(slug, latestEpisode);
   }, []);
   const toggleLike = useCallback((movieOrSlug: Movie | string) => toggleMovieLike(movieOrSlug), []);
   const removeProgress = useCallback((slug: string) => {
@@ -151,6 +156,7 @@ export function usePersonalization(): PersonalizationState & {
     ...state,
     toggleSaved,
     removeSaved,
+    acknowledgeEpisode,
     toggleLike,
     removeProgress,
     clearAllProgress,

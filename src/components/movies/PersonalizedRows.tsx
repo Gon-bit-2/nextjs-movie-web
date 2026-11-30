@@ -1,11 +1,14 @@
 'use client';
 
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Play, X } from 'lucide-react';
+import { Play, Sparkles, X } from 'lucide-react';
+import { getPersonalizedGenreMoviesAction } from '@/app/actions/movie';
 import MovieCard from '@/components/common/MovieCard';
 import ImageWithFallback from '@/components/common/ImageWithFallback';
 import HorizontalRail from '@/components/common/HorizontalRail';
 import { getImageUrl } from '@/lib/services/movie';
+import { useAuth } from '@/hooks/useAuth';
 import { usePersonalization } from '@/hooks/usePersonalization';
 import type { Movie, MovieProgress, SavedMovie } from '@/types';
 
@@ -158,12 +161,88 @@ export function MyListSection() {
 }
 
 /**
+ * Kệ phim Gợi ý riêng theo Gu thể loại yêu thích của thành viên đang đăng nhập
+ */
+export function ForYouRow() {
+  const { user, displayName, favoriteGenres } = useAuth();
+  const { watchProgress, myList } = usePersonalization();
+  const [recommended, setRecommended] = useState<Movie[]>([]);
+
+  const effectiveGenres = useMemo(() => {
+    if (favoriteGenres.length > 0) return favoriteGenres;
+    const metaGenres = user?.user_metadata?.favorite_genres;
+    return Array.isArray(metaGenres) ? (metaGenres as string[]) : [];
+  }, [favoriteGenres, user]);
+
+  const excludeKey = useMemo(
+    () =>
+      [...watchProgress.map((p) => p.slug), ...myList.map((m) => m.slug)]
+        .slice(0, 20)
+        .join(','),
+    [myList, watchProgress],
+  );
+
+  useEffect(() => {
+    if (!user || effectiveGenres.length === 0) return undefined;
+    let cancelled = false;
+
+    const load = async () => {
+      const excludeList = excludeKey ? excludeKey.split(',') : [];
+      const items = await getPersonalizedGenreMoviesAction(effectiveGenres, excludeList);
+      if (!cancelled) {
+        setRecommended(items);
+      }
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveGenres, excludeKey, user]);
+
+  if (!user || effectiveGenres.length === 0 || recommended.length === 0) {
+    return null;
+  }
+
+  return (
+    <section className="mx-auto w-full max-w-[1600px] px-4 md:px-8 xl:px-12">
+      <div className="mb-4 flex items-end justify-between gap-4">
+        <div>
+          <p className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[#E50914] uppercase">
+            <Sparkles className="h-3 w-3" />
+            Theo gu thể loại bạn chọn
+          </p>
+          <h2 className="font-display text-xl font-bold tracking-wide text-[#F2F2F5] uppercase md:text-2xl">
+            Dành riêng cho {displayName}
+          </h2>
+        </div>
+        <Link
+          href="/tai-khoan"
+          className="text-xs font-semibold text-[#9A9AA8] transition hover:text-[#E50914]"
+        >
+          Đổi gu thể loại →
+        </Link>
+      </div>
+
+      <HorizontalRail ariaLabel={`Dành riêng cho ${displayName}`} gapClassName="gap-3.5">
+        {recommended.map((movie) => (
+          <div key={movie._id} className="w-[155px] shrink-0 snap-start sm:w-[185px] md:w-[200px]">
+            <MovieCard movie={movie} variant="poster" />
+          </div>
+        ))}
+      </HorizontalRail>
+    </section>
+  );
+}
+
+/**
  * Thành phần tổng hợp giữ tương thích mặc định
  */
 export default function PersonalizedRows() {
   return (
     <div className="flex flex-col gap-10">
       <ContinueWatchingRow />
+      <ForYouRow />
       <MyListSection />
     </div>
   );

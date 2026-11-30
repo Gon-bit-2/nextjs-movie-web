@@ -7,6 +7,7 @@ import type {
   SavedMovie,
 } from '@/types';
 import { writeStorageValue } from './client';
+import { mergePersonalizationBundles } from './merge';
 import {
   DEFAULT_PLAYER_PREFS,
   LIKES_KEY,
@@ -192,61 +193,33 @@ export function applyBackup(
   }
 
   // Chế độ gộp: ưu tiên bản ghi có updatedAt / addedAt mới hơn
-  const progressMap = new Map<string, MovieProgress>();
-  for (const item of [...getWatchProgress(), ...backup.watchProgress]) {
-    const key = `${item.slug}::${item.episodeIndex}`;
-    const existing = progressMap.get(key);
-    if (!existing || item.updatedAt > existing.updatedAt) {
-      progressMap.set(key, item);
-    }
-  }
-  const mergedProgress = Array.from(progressMap.values())
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, MAX_PROGRESS_ITEMS);
+  const merged = mergePersonalizationBundles(
+    {
+      watchProgress: getWatchProgress(),
+      myList: getMyList(),
+      likes: getLikes(),
+      recentSearches: getRecentSearches(),
+      playerPrefs: getPlayerPreferences(),
+    },
+    {
+      watchProgress: backup.watchProgress,
+      myList: backup.myList,
+      likes: backup.likes,
+      recentSearches: backup.recentSearches,
+      playerPrefs: backup.playerPrefs,
+    },
+    { maxProgressItems: MAX_PROGRESS_ITEMS, maxRecentSearches: 8 },
+  );
 
-  const listMap = new Map<string, SavedMovie>();
-  for (const item of [...getMyList(), ...backup.myList]) {
-    const existing = listMap.get(item.slug);
-    if (!existing || item.addedAt > existing.addedAt) {
-      listMap.set(item.slug, item);
-    }
-  }
-  const mergedList = Array.from(listMap.values()).sort((a, b) => b.addedAt - a.addedAt);
-
-  const likesMap = new Map<string, MovieInteraction>();
-  for (const item of [...getLikes(), ...backup.likes]) {
-    const existing = likesMap.get(item.slug);
-    if (!existing || item.updatedAt > existing.updatedAt) {
-      likesMap.set(item.slug, item);
-    }
-  }
-  const mergedLikes = Array.from(likesMap.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-
-  const mergedSearches: string[] = [];
-  const seenTerms = new Set<string>();
-  for (const term of [...getRecentSearches(), ...backup.recentSearches]) {
-    const lower = term.toLowerCase();
-    if (!seenTerms.has(lower)) {
-      seenTerms.add(lower);
-      mergedSearches.push(term);
-    }
-  }
-
-  const currentPrefs = getPlayerPreferences();
-  const mergedPrefs: PlayerPreferences = {
-    ...currentPrefs,
-    preferredLang: currentPrefs.preferredLang ?? backup.playerPrefs.preferredLang,
-  };
-
-  writeStorageValue(WATCH_PROGRESS_KEY, mergedProgress);
-  writeStorageValue(MY_LIST_KEY, mergedList);
-  writeStorageValue(LIKES_KEY, mergedLikes);
-  writeStorageValue(PLAYER_PREFS_KEY, mergedPrefs);
-  writeStorageValue(RECENT_SEARCHES_KEY, mergedSearches.slice(0, 8));
+  writeStorageValue(WATCH_PROGRESS_KEY, merged.watchProgress);
+  writeStorageValue(MY_LIST_KEY, merged.myList);
+  writeStorageValue(LIKES_KEY, merged.likes);
+  writeStorageValue(PLAYER_PREFS_KEY, merged.playerPrefs);
+  writeStorageValue(RECENT_SEARCHES_KEY, merged.recentSearches);
 
   return {
-    watchCount: mergedProgress.length,
-    savedCount: mergedList.length,
-    likedCount: mergedLikes.filter((l) => l.liked).length,
+    watchCount: merged.watchProgress.length,
+    savedCount: merged.myList.length,
+    likedCount: merged.likes.filter((l) => l.liked).length,
   };
 }

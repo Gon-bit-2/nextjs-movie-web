@@ -1,7 +1,11 @@
 import HeroBanner from '@/components/movies/HeroBanner';
 import MovieRow from '@/components/movies/MovieRow';
 import TopTenRow from '@/components/movies/TopTenRow';
-import { ContinueWatchingRow, MyListSection } from '@/components/movies/PersonalizedRows';
+import {
+  ContinueWatchingRow,
+  ForYouRow,
+  MyListSection,
+} from '@/components/movies/PersonalizedRows';
 import GenreRail from '@/components/movies/GenreRail';
 import {
   getCountries,
@@ -58,6 +62,7 @@ export default async function HomePage() {
 
       <div className="relative z-20 -mt-6 flex flex-col gap-10 md:-mt-10 md:gap-12">
         <ContinueWatchingRow />
+        <ForYouRow />
 
         <MovieRow
           title="Mới cập nhật hôm nay"

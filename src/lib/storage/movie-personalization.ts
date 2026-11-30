@@ -7,7 +7,8 @@ import type {
   PreferredServerLang,
   SavedMovie,
 } from '@/types';
-import { readStorageValue, writeStorageValue } from './client';
+import { readStorageValue, removeStorageValue, writeStorageValue } from './client';
+import type { PersonalizationBundle } from './merge';
 
 export const WATCH_PROGRESS_KEY = 'movie-app:watch-progress:v1';
 export const MY_LIST_KEY = 'movie-app:my-list:v1';
@@ -29,6 +30,78 @@ export const DEFAULT_PLAYER_PREFS: PlayerPreferences = {
   lightsOff: false,
   preferredLang: null,
 };
+
+export type PersonalizationMutation =
+  | { kind: 'upsert_progress'; item: MovieProgress }
+  | { kind: 'delete_progress_movie'; slug: string; timestamp: number }
+  | { kind: 'delete_progress_episode'; slug: string; episodeIndex: number; timestamp: number }
+  | { kind: 'clear_all_progress'; timestamp: number }
+  | { kind: 'upsert_saved'; item: SavedMovie }
+  | { kind: 'delete_saved'; slug: string; timestamp: number }
+  | { kind: 'upsert_like'; item: MovieInteraction }
+  | {
+      kind: 'upsert_prefs';
+      prefs: PlayerPreferences;
+      recentSearches: string[];
+      timestamp: number;
+    };
+
+type MutationListener = (mutation: PersonalizationMutation) => void;
+
+const mutationListeners = new Set<MutationListener>();
+let isHydratingCloud = false;
+
+/**
+ * Đăng ký listener nhận thông báo mỗi khi dữ liệu cá nhân thay đổi từ thao tác người dùng
+ */
+export function subscribePersonalizationMutations(listener: MutationListener): () => void {
+  mutationListeners.add(listener);
+  return () => {
+    mutationListeners.delete(listener);
+  };
+}
+
+/**
+ * Phát thông báo thay đổi cho lớp đồng bộ đám mây (bỏ qua nếu đang ghi dữ liệu kéo từ Cloud về)
+ */
+function notifyMutation(mutation: PersonalizationMutation): void {
+  if (isHydratingCloud) return;
+  mutationListeners.forEach((listener) => {
+    listener(mutation);
+  });
+}
+
+/**
+ * Ghi toàn bộ gói dữ liệu đã hợp nhất từ đám mây xuống localStorage mà không kích hoạt ngược hàng đợi đẩy lên
+ */
+export function hydratePersonalizationFromCloud(bundle: PersonalizationBundle): void {
+  isHydratingCloud = true;
+  try {
+    writeStorageValue(WATCH_PROGRESS_KEY, bundle.watchProgress.slice(0, MAX_PROGRESS_ITEMS));
+    writeStorageValue(MY_LIST_KEY, bundle.myList);
+    writeStorageValue(LIKES_KEY, bundle.likes);
+    writeStorageValue(PLAYER_PREFS_KEY, bundle.playerPrefs);
+    writeStorageValue(RECENT_SEARCHES_KEY, bundle.recentSearches.slice(0, MAX_RECENT_SEARCHES));
+  } finally {
+    isHydratingCloud = false;
+  }
+}
+
+/**
+ * Xóa sạch dữ liệu cá nhân lưu cục bộ khi người dùng đăng xuất để bảo vệ quyền riêng tư trên máy dùng chung
+ */
+export function resetAllLocalPersonalization(): void {
+  isHydratingCloud = true;
+  try {
+    removeStorageValue(WATCH_PROGRESS_KEY);
+    removeStorageValue(MY_LIST_KEY);
+    removeStorageValue(LIKES_KEY);
+    removeStorageValue(RECENT_SEARCHES_KEY);
+    removeStorageValue(PLAYER_PREFS_KEY);
+  } finally {
+    isHydratingCloud = false;
+  }
+}
 
 /**
  * Đọc toàn bộ danh sách tiến độ xem phim, sắp xếp mới xem nhất lên đầu
@@ -88,7 +161,7 @@ export function getWatchedEpisodeMap(slug: string): Record<number, MovieProgress
 }
 
 /**
- * Lưu tiến độ xem của một tập phim vào một nguồn duy nhất và xóa key cũ nếu tồn tại
+ * Lưu tiến độ xem của một tập phim vào một nguồn duy nhất và đẩy vào hàng đợi đồng bộ
  */
 export function saveWatchProgress(progress: MovieProgress): void {
   const isCompleted =
@@ -113,6 +186,7 @@ export function saveWatchProgress(progress: MovieProgress): void {
   ].slice(0, MAX_PROGRESS_ITEMS);
 
   writeStorageValue(WATCH_PROGRESS_KEY, next);
+  notifyMutation({ kind: 'upsert_progress', item: normalized });
 
   // Dọn key cũ để không lưu trùng lặp hai nơi
   if (typeof window !== 'undefined') {
@@ -132,6 +206,7 @@ export function removeWatchProgress(slug: string): void {
     WATCH_PROGRESS_KEY,
     getWatchProgress().filter((item) => item.slug !== slug),
   );
+  notifyMutation({ kind: 'delete_progress_movie', slug, timestamp: Date.now() });
 }
 
 /**
@@ -139,6 +214,7 @@ export function removeWatchProgress(slug: string): void {
  */
 export function clearAllWatchProgress(): void {
   writeStorageValue(WATCH_PROGRESS_KEY, []);
+  notifyMutation({ kind: 'clear_all_progress', timestamp: Date.now() });
 }
 
 /**
@@ -151,6 +227,12 @@ export function clearEpisodeProgress(slug: string, episodeIndex: number): void {
       (item) => !(item.slug === slug && item.episodeIndex === episodeIndex),
     ),
   );
+  notifyMutation({
+    kind: 'delete_progress_episode',
+    slug,
+    episodeIndex,
+    timestamp: Date.now(),
+  });
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.removeItem(`watch-progress-${slug}-${episodeIndex}`);
@@ -171,11 +253,17 @@ export function getPlayerPreferences(): PlayerPreferences {
 }
 
 /**
- * Cập nhật một phần tùy chọn trình phát
+ * Cập nhật một phần tùy chọn trình phát và đồng bộ lên đám mây
  */
 export function savePlayerPreferences(partial: Partial<PlayerPreferences>): PlayerPreferences {
   const next = { ...getPlayerPreferences(), ...partial };
   writeStorageValue(PLAYER_PREFS_KEY, next);
+  notifyMutation({
+    kind: 'upsert_prefs',
+    prefs: next,
+    recentSearches: getRecentSearches(),
+    timestamp: Date.now(),
+  });
   return next;
 }
 
@@ -194,7 +282,7 @@ export function isMovieSaved(slug: string): boolean {
 }
 
 /**
- * Thêm hoặc bỏ một phim khỏi Danh sách của tôi
+ * Thêm hoặc bỏ một phim khỏi Danh sách của tôi (kèm ghi nhận tập hiện tại để phát hiện tập mới)
  */
 export function toggleSavedMovie(movie: Movie): boolean {
   const currentList = getMyList();
@@ -205,6 +293,7 @@ export function toggleSavedMovie(movie: Movie): boolean {
       MY_LIST_KEY,
       currentList.filter((item) => item.slug !== movie.slug),
     );
+    notifyMutation({ kind: 'delete_saved', slug: movie.slug, timestamp: Date.now() });
     return false;
   }
 
@@ -219,12 +308,33 @@ export function toggleSavedMovie(movie: Movie): boolean {
     quality: movie.quality,
     lang: movie.lang,
     episode_current: movie.episode_current,
+    lastKnownEpisode: movie.episode_current,
     imdbScore: movie.imdb?.vote_average || movie.tmdb?.vote_average,
     addedAt: Date.now(),
   };
 
   writeStorageValue(MY_LIST_KEY, [savedMovie, ...currentList]);
+  notifyMutation({ kind: 'upsert_saved', item: savedMovie });
   return true;
+}
+
+/**
+ * Cập nhật mốc tập đã biết của một bộ phim đã lưu sau khi người dùng đã xem thông báo tập mới
+ */
+export function acknowledgeSavedMovieEpisode(slug: string, latestEpisode: string): void {
+  const currentList = getMyList();
+  const target = currentList.find((item) => item.slug === slug);
+  if (!target) return;
+
+  const updated: SavedMovie = {
+    ...target,
+    episode_current: latestEpisode,
+    lastKnownEpisode: latestEpisode,
+  };
+
+  const next = currentList.map((item) => (item.slug === slug ? updated : item));
+  writeStorageValue(MY_LIST_KEY, next);
+  notifyMutation({ kind: 'upsert_saved', item: updated });
 }
 
 /**
@@ -235,6 +345,7 @@ export function removeSavedMovie(slug: string): void {
     MY_LIST_KEY,
     getMyList().filter((item) => item.slug !== slug),
   );
+  notifyMutation({ kind: 'delete_saved', slug, timestamp: Date.now() });
 }
 
 /**
@@ -288,6 +399,7 @@ export function toggleMovieLike(movieOrSlug: Movie | string): boolean {
   const next = [entry, ...interactions.filter((item) => item.slug !== slug)];
 
   writeStorageValue(LIKES_KEY, next);
+  notifyMutation({ kind: 'upsert_like', item: entry });
   return nextLiked;
 }
 
@@ -311,6 +423,12 @@ export function saveRecentSearch(keyword: string): void {
   ].slice(0, MAX_RECENT_SEARCHES);
 
   writeStorageValue(RECENT_SEARCHES_KEY, next);
+  notifyMutation({
+    kind: 'upsert_prefs',
+    prefs: getPlayerPreferences(),
+    recentSearches: next,
+    timestamp: Date.now(),
+  });
 }
 
 /**
@@ -318,4 +436,10 @@ export function saveRecentSearch(keyword: string): void {
  */
 export function clearRecentSearches(): void {
   writeStorageValue(RECENT_SEARCHES_KEY, []);
+  notifyMutation({
+    kind: 'upsert_prefs',
+    prefs: getPlayerPreferences(),
+    recentSearches: [],
+    timestamp: Date.now(),
+  });
 }

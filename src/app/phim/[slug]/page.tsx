@@ -17,6 +17,7 @@ import MovieCard from '@/components/common/MovieCard';
 import MovieActionButtons from '@/components/movies/MovieActionButtons';
 import SmartWatchButton from '@/components/movies/SmartWatchButton';
 import MovieDetailTabs from '@/components/movies/MovieDetailTabs';
+import MovieCommunitySection from '@/components/movies/MovieCommunitySection';
 import MovieJsonLd from '@/components/seo/MovieJsonLd';
 
 interface MovieDetailProps {
@@ -229,6 +230,9 @@ export default async function MovieDetailPage({ params }: MovieDetailProps) {
           backdropBaseUrl={imagesRes.backdropBaseUrl}
           keywords={keywords}
         />
+
+        {/* Khu vực Đánh giá sao & Thảo luận cộng đồng chống Spoiler */}
+        <MovieCommunitySection movieSlug={movie.slug} movieName={movie.name} />
 
         {/* Phim cùng thể loại */}
         {relatedMovies.length > 0 && (

@@ -229,7 +229,7 @@ export interface MovieProgress {
 }
 
 /**
- * Phim đã lưu trong Danh sách của tôi
+ * Phim đã lưu trong Danh sách của tôi (kèm mốc tập đã biết để phát hiện tập mới)
  */
 export interface SavedMovie {
   _id: string;
@@ -242,6 +242,7 @@ export interface SavedMovie {
   quality?: string;
   lang?: string;
   episode_current?: string;
+  lastKnownEpisode?: string;
   imdbScore?: number;
   addedAt: number;
 }

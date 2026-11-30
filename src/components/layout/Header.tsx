@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import { Bookmark, ChevronDown, Menu, X } from 'lucide-react';
 import type { Taxonomy } from '@/types';
 import { CATEGORY_CONFIG } from '@/config/navigation';
+import UserMenu from '@/components/auth/UserMenu';
 import HeaderSearch from './HeaderSearch';
 
 interface HeaderProps {
@@ -189,6 +190,8 @@ export default function Header({ genres, countries }: HeaderProps) {
             <Bookmark className="h-3.5 w-3.5 text-[#E50914]" />
             <span>Của tôi</span>
           </Link>
+
+          <UserMenu />
 
           <button
             type="button"

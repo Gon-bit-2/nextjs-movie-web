@@ -9,18 +9,28 @@
   - Đổi tập / đổi server **không tải lại trang**, tự nhớ tốc độ phát & âm lượng (`storage="phimhay-player"`), tự nhớ ngôn ngữ server ưa thích (Vietsub / Thuyết minh / Lồng tiếng).
   - Nút **Bỏ qua intro (+85s)**, **Chia sẻ mốc thời gian** (`?t=...`), **Tự chuyển tập**, **Tắt đèn**, **Chế độ rạp**, phím tắt (`?`), và tự dự phòng sang trình phát nhúng (`player.phimapi.com`) khi luồng HLS gặp sự cố.
 - **Dữ liệu KKPhim API v1:** Trang chủ `/v1/api/home`, chi tiết `/v1/api/phim/{slug}`, diễn viên TMDB `/peoples`, ảnh nền HD `/images`, từ khóa `/keywords`, lọc đa tiêu chí phía server (Thể loại, Quốc gia, Năm đơn & Khoảng năm, Ngôn ngữ, Sắp xếp).
-- **Thư viện cá nhân (`/cua-toi`):** Quản lý 3 mục *Đang xem*, *Đã lưu*, *Đã thích* kèm **Xuất / Nhập tệp sao lưu JSON** đồng bộ thủ công giữa các thiết bị.
+- **Thư viện cá nhân & Đồng bộ Đám mây (`/cua-toi`, Supabase Auth):**
+  - Kiến trúc **Local-first + Cloud Sync 2 chiều**: khách chưa đăng nhập dùng tức thì trên `localStorage`, khi đăng nhập tự động hợp nhất tiến độ xem (bản mới hơn thắng) lên đám mây qua hàng đợi bền vững chống mất mạng (`src/lib/sync/`).
+  - Xác thực đa phương thức: **Email + Mật khẩu**, **Mã OTP 1 lần không mật khẩu** (Magic Link / OTP), **Google OAuth (PKCE)** và tự xóa tài khoản chính chủ không cần lộ Secret Key trên web server.
+  - **Đặc quyền thành viên:** Lịch sử xem không giới hạn, tự động báo huy hiệu **Tập mới!** cho phim bộ đang theo dõi, **Bộ sưu tập / Playlist chia sẻ công khai** (`/bo-suu-tap/[id]`), **Đánh giá sao 1–10 & Bình luận theo tập có lá chắn chống Spoiler**, và kệ phim **Gợi ý theo Gu thể loại** trên Trang chủ.
 - **PWA & SEO:** Hỗ trợ cài đặt lên màn hình chính điện thoại (`manifest.ts`, `icon.tsx`, `apple-icon.tsx`), JSON-LD `Movie`/`TVSeries` cho Google Rich Results, `sitemap.xml` và `robots.txt` động.
 
-## Biến môi trường
+## Biến môi trường & Khởi tạo Cơ sở dữ liệu Supabase
 
-Tạo tệp `.env.local` (tùy chọn khi phát triển nội bộ, khuyến nghị khai báo khi deploy production):
+Khai báo trong `.env` hoặc `.env.local`:
 
 ```env
-NEXT_PUBLIC_SITE_URL=https://ten-mien-cua-ban.com
+NEXT_PUBLIC_SITE_URL=http://localhost:3000
+NEXT_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<sb_publishable_or_anon_key>
 ```
 
-Nếu không cấu hình, ứng dụng mặc định dùng `http://localhost:3000`.
+1. Mở **Supabase Dashboard → SQL Editor**, dán và chạy toàn bộ nội dung tệp `supabase/migrations/0001_auth_personalization.sql` (tự tạo bảng, chỉ mục, RLS, trigger hồ sơ, hàm RPC và bucket `avatars`).
+2. Trong **Authentication → URL Configuration**, thêm Redirect URLs:
+   - `http://localhost:3000/auth/callback`
+   - `http://localhost:3000/auth/confirm`
+   - (Cùng đường dẫn tương ứng trên tên miền production của bạn).
+3. *(Tùy chọn)* Để bật nút Google: vào **Authentication → Sign In / Providers → Google** và điền Client ID / Secret.
 
 ## Lệnh phát triển
 
