@@ -3,7 +3,7 @@
 import '@vidstack/react/player/styles/default/theme.css';
 import '@vidstack/react/player/styles/default/layouts/video.css';
 
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { preconnect } from 'react-dom';
 import {
   MediaPlayer,
@@ -64,7 +64,7 @@ interface VideoPlayerProps {
 /**
  * Trình phát phim chính sử dụng Vidstack + hls.js (VOD), nhớ tốc độ/âm lượng, bỏ qua intro và dự phòng Embed
  */
-export default function VideoPlayer({
+function VideoPlayer({
   episodes,
   currentEpisodeIndex,
   currentServerIndex,
@@ -100,12 +100,18 @@ export default function VideoPlayer({
   const episode = episodes[currentEpisodeIndex];
   const nextEpisode = episodes[currentEpisodeIndex + 1];
   const streamOrigin = getStreamOrigin(episode?.link_m3u8);
+  const nextStreamOrigin = getStreamOrigin(nextEpisode?.link_m3u8);
 
-  // Mở sẵn kết nối TLS tới máy chủ luồng video và máy chủ dự phòng
-  if (streamOrigin) {
-    preconnect(streamOrigin);
-  }
-  preconnect('https://player.phimapi.com');
+  // Chỉ mở sẵn kết nối TLS khi origin của luồng phát thực sự thay đổi (không lặp mỗi lần re-render)
+  useEffect(() => {
+    if (streamOrigin) {
+      preconnect(streamOrigin, { crossOrigin: 'anonymous' });
+    }
+    if (nextStreamOrigin && nextStreamOrigin !== streamOrigin) {
+      preconnect(nextStreamOrigin, { crossOrigin: 'anonymous' });
+    }
+    preconnect('https://player.phimapi.com');
+  }, [nextStreamOrigin, streamOrigin]);
 
   const { reportTime, flushProgress, readSavedTime, resetCurrentProgress } = useWatchProgress({
     movieSlug,
@@ -250,6 +256,21 @@ export default function VideoPlayer({
   }, []);
 
   /**
+   * Báo trạng thái đang phát ra ngoài mà không tạo hàm ẩn danh mới mỗi lần render
+   */
+  const handlePlay = useCallback(() => {
+    onPlayingChange?.(true);
+  }, [onPlayingChange]);
+
+  /**
+   * Lưu ngay tiến độ khi người dùng nhấn tạm dừng
+   */
+  const handlePause = useCallback(() => {
+    flushProgress(true);
+    onPlayingChange?.(false);
+  }, [flushProgress, onPlayingChange]);
+
+  /**
    * Tự kích hoạt lớp phủ tập tiếp theo khi kết thúc tập hiện tại
    */
   const handleEnded = useCallback(() => {
@@ -365,11 +386,8 @@ export default function VideoPlayer({
         onProviderChange={handleProviderChange}
         onCanPlay={handleCanPlay}
         onTimeUpdate={handleTimeUpdate}
-        onPlay={() => onPlayingChange?.(true)}
-        onPause={() => {
-          flushProgress(true);
-          onPlayingChange?.(false);
-        }}
+        onPlay={handlePlay}
+        onPause={handlePause}
         onEnded={handleEnded}
         onError={handleError}
       >
@@ -466,3 +484,5 @@ export default function VideoPlayer({
     </div>
   );
 }
+
+export default memo(VideoPlayer);

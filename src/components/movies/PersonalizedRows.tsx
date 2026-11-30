@@ -160,6 +160,9 @@ export function MyListSection() {
   );
 }
 
+const FOR_YOU_CACHE_TTL_MS = 15 * 60 * 1000;
+const forYouMemoryCache = new Map<string, { ts: number; items: Movie[] }>();
+
 /**
  * Kệ phim Gợi ý riêng theo Gu thể loại yêu thích của thành viên đang đăng nhập
  */
@@ -182,14 +185,28 @@ export function ForYouRow() {
     [myList, watchProgress],
   );
 
+  const cacheSignature = useMemo(
+    () => (user && effectiveGenres.length > 0 ? `${effectiveGenres.slice(0, 2).join(',')}::${excludeKey}` : ''),
+    [effectiveGenres, excludeKey, user],
+  );
+
+  const cachedItems = cacheSignature ? (forYouMemoryCache.get(cacheSignature)?.items ?? null) : null;
+
   useEffect(() => {
-    if (!user || effectiveGenres.length === 0) return undefined;
+    if (!cacheSignature) return undefined;
+
+    const existing = forYouMemoryCache.get(cacheSignature);
+    if (existing && Date.now() - existing.ts < FOR_YOU_CACHE_TTL_MS) {
+      return undefined;
+    }
+
     let cancelled = false;
 
     const load = async () => {
       const excludeList = excludeKey ? excludeKey.split(',') : [];
       const items = await getPersonalizedGenreMoviesAction(effectiveGenres, excludeList);
       if (!cancelled) {
+        forYouMemoryCache.set(cacheSignature, { ts: Date.now(), items });
         setRecommended(items);
       }
     };
@@ -198,9 +215,11 @@ export function ForYouRow() {
     return () => {
       cancelled = true;
     };
-  }, [effectiveGenres, excludeKey, user]);
+  }, [cacheSignature, effectiveGenres, excludeKey]);
 
-  if (!user || effectiveGenres.length === 0 || recommended.length === 0) {
+  const displayedRecommended = cachedItems ?? recommended;
+
+  if (!user || effectiveGenres.length === 0 || displayedRecommended.length === 0) {
     return null;
   }
 
@@ -225,7 +244,7 @@ export function ForYouRow() {
       </div>
 
       <HorizontalRail ariaLabel={`Dành riêng cho ${displayName}`} gapClassName="gap-3.5">
-        {recommended.map((movie) => (
+        {displayedRecommended.map((movie) => (
           <div key={movie._id} className="w-[155px] shrink-0 snap-start sm:w-[185px] md:w-[200px]">
             <MovieCard movie={movie} variant="poster" />
           </div>

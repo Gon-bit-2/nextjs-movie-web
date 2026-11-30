@@ -20,6 +20,8 @@ export default function ImageWithFallback({
   src,
   fallbackSrc = fallbackDataUrl,
   alt,
+  priority,
+  decoding,
   ...rest
 }: ImageWithFallbackProps) {
   const [errorInfo, setErrorInfo] = useState({ error: false, failedSrc: '' });
@@ -30,6 +32,8 @@ export default function ImageWithFallback({
   return (
     <Image
       {...rest}
+      priority={priority}
+      decoding={decoding ?? (priority ? 'sync' : 'async')}
       src={hasError ? fallbackSrc : imageSrc}
       alt={alt}
       onError={() => {

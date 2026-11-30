@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -24,12 +25,23 @@ import {
   findPreferredServerIndex,
   normalizeServerLang,
 } from '@/lib/player/server-preference';
-import { usePersonalization } from '@/hooks/usePersonalization';
+import { usePlayerPreferences } from '@/hooks/usePersonalization';
 import MovieCard from '@/components/common/MovieCard';
 import MovieCommunitySection from '@/components/movies/MovieCommunitySection';
-import VideoPlayer from './VideoPlayer';
 import EpisodePanel from './EpisodePanel';
 import { formatDurationTime } from './useVidstackHls';
+
+const VideoPlayer = dynamic(() => import('./VideoPlayer'), {
+  ssr: false,
+  loading: () => (
+    <div
+      aria-label="Đang khởi tạo trình phát"
+      className="flex aspect-video w-full items-center justify-center rounded-[10px] border border-white/10 bg-black shadow-[0_20px_60px_rgba(0,0,0,0.75)]"
+    >
+      <div className="h-10 w-10 animate-spin rounded-full border-2 border-white/15 border-t-[#E50914]" />
+    </div>
+  ),
+});
 
 interface WatchExperienceProps {
   movie: MovieDetail;
@@ -38,7 +50,8 @@ interface WatchExperienceProps {
   hasExplicitServerParam: boolean;
   initialEpisodeIndex: number;
   initialStartTime?: number;
-  relatedMovies: Movie[];
+  relatedMovies?: Movie[];
+  relatedSection?: React.ReactNode;
 }
 
 const KEYBOARD_SHORTCUTS = [
@@ -63,9 +76,10 @@ export default function WatchExperience({
   hasExplicitServerParam,
   initialEpisodeIndex,
   initialStartTime,
-  relatedMovies,
+  relatedMovies = [],
+  relatedSection,
 }: WatchExperienceProps) {
-  const { playerPrefs, updatePlayerPrefs } = usePersonalization();
+  const { playerPrefs, updatePlayerPrefs } = usePlayerPreferences();
   const currentTimeRef = useRef(0);
 
   // State dẫn xuất cho server: ưu tiên chọn tay -> tham số URL -> ngôn ngữ ưa thích -> mặc định
@@ -517,19 +531,20 @@ export default function WatchExperience({
           />
         </div>
 
-        {/* Phim đề xuất tương tự */}
-        {relatedMovies.length > 0 && (
-          <section className="mt-10 px-3 sm:px-0">
-            <h2 className="font-display mb-4 text-xl font-bold tracking-wide text-white uppercase md:text-2xl">
-              Có thể bạn thích
-            </h2>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-              {relatedMovies.slice(0, 6).map((item) => (
-                <MovieCard key={item._id} movie={item} />
-              ))}
-            </div>
-          </section>
-        )}
+        {/* Phim đề xuất tương tự (stream từ Server Component hoặc danh sách truyền trực tiếp) */}
+        {relatedSection ??
+          (relatedMovies.length > 0 && (
+            <section className="mt-10 px-3 sm:px-0">
+              <h2 className="font-display mb-4 text-xl font-bold tracking-wide text-white uppercase md:text-2xl">
+                Có thể bạn thích
+              </h2>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+                {relatedMovies.slice(0, 6).map((item) => (
+                  <MovieCard key={item._id} movie={item} />
+                ))}
+              </div>
+            </section>
+          ))}
       </div>
 
       {/* Hộp thoại danh sách phím tắt */}

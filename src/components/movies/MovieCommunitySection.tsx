@@ -3,8 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { formatDistanceToNow } from 'date-fns';
-import { vi } from 'date-fns/locale';
+import { useOnInView } from 'react-intersection-observer';
 import {
   AlertTriangle,
   Eye,
@@ -32,12 +31,43 @@ interface MovieCommunitySectionProps {
   currentEpisodeLabel?: string;
 }
 
+const VI_RELATIVE_FORMATTER =
+  typeof Intl !== 'undefined' && typeof Intl.RelativeTimeFormat === 'function'
+    ? new Intl.RelativeTimeFormat('vi', { numeric: 'auto' })
+    : null;
+
+const TIME_DIVISIONS: { amount: number; unit: Intl.RelativeTimeFormatUnit }[] = [
+  { amount: 60, unit: 'second' },
+  { amount: 60, unit: 'minute' },
+  { amount: 24, unit: 'hour' },
+  { amount: 7, unit: 'day' },
+  { amount: 4.34524, unit: 'week' },
+  { amount: 12, unit: 'month' },
+  { amount: Number.POSITIVE_INFINITY, unit: 'year' },
+];
+
 /**
- * Định dạng mốc thời gian tương đối bằng tiếng Việt (ví dụ: "5 phút trước")
+ * Định dạng mốc thời gian tương đối bằng chuẩn Intl.RelativeTimeFormat tiếng Việt (0 KB thư viện ngoài)
  */
 function formatRelativeVi(isoString: string): string {
   try {
-    return formatDistanceToNow(new Date(isoString), { addSuffix: true, locale: vi });
+    const timestamp = new Date(isoString).getTime();
+    if (!Number.isFinite(timestamp)) return 'Vừa xong';
+
+    let deltaSeconds = (timestamp - Date.now()) / 1000;
+    if (Math.abs(deltaSeconds) < 45) return 'Vừa xong';
+
+    if (!VI_RELATIVE_FORMATTER) {
+      return new Date(timestamp).toLocaleDateString('vi-VN');
+    }
+
+    for (const division of TIME_DIVISIONS) {
+      if (Math.abs(deltaSeconds) < division.amount) {
+        return VI_RELATIVE_FORMATTER.format(Math.round(deltaSeconds), division.unit);
+      }
+      deltaSeconds /= division.amount;
+    }
+    return 'Vừa xong';
   } catch {
     return 'Vừa xong';
   }
@@ -72,6 +102,17 @@ export default function MovieCommunitySection({
   const [formError, setFormError] = useState<string | null>(null);
   const [revealedSpoilers, setRevealedSpoilers] = useState<Set<string>>(new Set());
 
+  const [hasEnteredViewport, setHasEnteredViewport] = useState(false);
+
+  const sectionRef = useOnInView(
+    (inView) => {
+      if (inView) {
+        setHasEnteredViewport(true);
+      }
+    },
+    { rootMargin: '400px 0px', triggerOnce: true },
+  );
+
   const loadReviews = useCallback(async () => {
     setIsLoading(true);
     const res = await fetchMovieReviewsBundle(movieSlug);
@@ -81,12 +122,14 @@ export default function MovieCommunitySection({
     setIsLoading(false);
   }, [movieSlug]);
 
+  // Trì hoãn truy vấn bình luận Supabase cho tới khi người dùng cuộn gần tới khu vực thảo luận
   useEffect(() => {
+    if (!hasEnteredViewport) return undefined;
     const timer = window.setTimeout(() => {
       void loadReviews();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [loadReviews]);
+  }, [hasEnteredViewport, loadReviews]);
 
   /**
    * Đăng đánh giá và cảm nhận mới của thành viên đang đăng nhập
@@ -175,7 +218,10 @@ export default function MovieCommunitySection({
   };
 
   return (
-    <section className="mt-12 rounded-2xl border border-white/10 bg-[#14141A] p-5 md:p-7">
+    <section
+      ref={sectionRef}
+      className="mt-12 rounded-2xl border border-white/10 bg-[#14141A] p-5 md:p-7"
+    >
       {/* Đầu mục + Điểm trung bình cộng đồng */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-5">
         <div>

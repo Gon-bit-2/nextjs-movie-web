@@ -97,8 +97,13 @@ export default function MovieListingView({
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 md:gap-4 lg:grid-cols-5 xl:grid-cols-6">
-          {movies.map((movie) => (
-            <MovieCard key={movie._id} movie={movie} variant="poster" />
+          {movies.map((movie, index) => (
+            <MovieCard
+              key={movie._id}
+              movie={movie}
+              variant="poster"
+              priority={index < 6}
+            />
           ))}
           <LoadMore
             type={loadMoreType}

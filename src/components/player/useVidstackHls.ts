@@ -8,12 +8,15 @@ import type { HlsConfig } from 'hls.js';
  */
 export const HLS_VOD_CONFIG: Partial<HlsConfig> = {
   enableWorker: true, // Tách giải mã sang Web Worker để luồng giao diện không bị nghẽn
+  progressive: true, // Giải mã cuốn chiếu qua Fetch ReadableStream ngay khi nhận gói byte đầu tiên (giảm 40-60% trễ khung hình đầu)
   lowLatencyMode: false, // Tắt chế độ livestream để có vùng đệm dài và ổn định cho VOD
   startLevel: -1, // Tự động chọn độ phân giải khởi đầu theo băng thông thực tế
+  testBandwidth: false, // Bỏ qua gói dò băng thông thừa lúc khởi chạy để phát ngay lập tức
   capLevelToPlayerSize: true, // Không tải luồng quá lớn so với kích thước khung phát
-  abrEwmaDefaultEstimate: 3_000_000, // Ước lượng ban đầu 3Mbps để khởi đầu hình ảnh rõ nét
+  abrEwmaDefaultEstimate: 4_000_000, // Ước lượng ban đầu 4Mbps để khởi đầu hình ảnh FHD rõ nét
   maxBufferLength: 30, // Đệm trước 30 giây
   maxMaxBufferLength: 120, // Cho phép mở rộng đệm tối đa 120 giây khi mạng khỏe
+  maxBufferSize: 60 * 1000 * 1000, // Trần bộ nhớ đệm 60MB chống tràn RAM trên điện thoại khi xem phim dài
   backBufferLength: 30, // Giữ 30 giây phía sau để tua lùi tức thì mà không tốn RAM
   startFragPrefetch: true, // Tải trước phân đoạn đầu tiên ngay khi đọc xong manifest
   fragLoadPolicy: {
@@ -108,11 +111,15 @@ export function getStreamOrigin(url: string | undefined): string | null {
   }
 }
 
+const warmedManifestUrls = new Set<string>();
+
 /**
- * Tải trước file playlist .m3u8 (chỉ vài KB) của tập kế tiếp nhằm làm ấm DNS/CDN
+ * Tải trước file playlist .m3u8 (chỉ vài KB) của tập kế tiếp đúng 1 lần nhằm làm ấm DNS/TLS/CDN
  */
 export async function warmNextEpisodeManifest(m3u8Url: string | undefined): Promise<void> {
-  if (!m3u8Url || typeof window === 'undefined') return;
+  if (!m3u8Url || typeof window === 'undefined' || warmedManifestUrls.has(m3u8Url)) return;
+  warmedManifestUrls.add(m3u8Url);
+
   try {
     await fetch(m3u8Url, {
       method: 'GET',

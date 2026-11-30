@@ -23,10 +23,17 @@ export default function Header({ genres, countries }: HeaderProps) {
   const [openDropdown, setOpenDropdown] = useState<'genre' | 'country' | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const navRef = useRef<HTMLDivElement>(null);
+  const scrolledRef = useRef(false);
 
-  // Theo dõi cuộn trang để chuyển header từ trong suốt sang kính mờ
+  // Theo dõi cuộn trang khóa theo ngưỡng boolean để không kích hoạt setState thừa mỗi pixel cuộn
   useEffect(() => {
-    const handleScroll = () => setIsScrolled(window.scrollY > 16);
+    const handleScroll = () => {
+      const nextScrolled = window.scrollY > 16;
+      if (nextScrolled !== scrolledRef.current) {
+        scrolledRef.current = nextScrolled;
+        setIsScrolled(nextScrolled);
+      }
+    };
     handleScroll();
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);

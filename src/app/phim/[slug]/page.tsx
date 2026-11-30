@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
@@ -25,12 +26,82 @@ interface MovieDetailProps {
 }
 
 /**
- * Tạo metadata SEO từ khối seoOnPage của API v1 (tiêu đề, mô tả, ảnh đại diện OpenGraph)
+ * Khung chờ nhẹ cho danh sách phim cùng thể loại trong khi dữ liệu đang stream xuống trình duyệt
+ */
+function RelatedMoviesSkeleton() {
+  return (
+    <section className="mt-14" aria-hidden="true">
+      <div className="mb-5 h-7 w-48 animate-pulse rounded bg-[#1E1E26]" />
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+        {Array.from({ length: 6 }).map((_, idx) => (
+          <div key={idx} className="space-y-2">
+            <div className="aspect-[2/3] animate-pulse rounded-[10px] bg-[#14141A]" />
+            <div className="h-3.5 w-4/5 animate-pulse rounded bg-[#1E1E26]" />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Server Component tải độc lập khối Phim cùng thể loại để không chặn TTFB của phần thông tin chính
+ */
+async function RelatedMoviesSection({
+  genreSlug,
+  currentSlug,
+}: {
+  genreSlug?: string;
+  currentSlug: string;
+}) {
+  if (!genreSlug) return null;
+  const relatedRes = await getMoviesByGenre(genreSlug, 1, { limit: 12 });
+  const relatedMovies = (relatedRes?.items || [])
+    .filter((item) => item.slug !== currentSlug)
+    .slice(0, 6);
+
+  if (relatedMovies.length === 0) return null;
+
+  return (
+    <section className="mt-14">
+      <div className="mb-5 flex items-center justify-between">
+        <h2 className="font-display text-xl font-bold tracking-wide text-white uppercase md:text-2xl">
+          Phim cùng thể loại
+        </h2>
+        <Link
+          href={`/the-loai/${genreSlug}`}
+          className="text-xs font-semibold text-[#9A9AA8] transition hover:text-[#E50914]"
+        >
+          Xem thêm →
+        </Link>
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+        {relatedMovies.map((item) => (
+          <MovieCard key={item._id} movie={item} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Tạo metadata SEO từ khối seoOnPage của API v1 và khởi động song song các truy vấn phụ trợ ngay từ chặng đầu
  */
 export async function generateMetadata({ params }: MovieDetailProps): Promise<Metadata> {
   const { slug } = await params;
+
+  // Khởi động song song toàn bộ API phụ trợ ngay từ t=0ms để loại bỏ hoàn toàn waterfall tuần tự
+  void getMoviePeoples(slug);
+  void getMovieImages(slug);
+  void getMovieKeywords(slug);
+
   const data = await getMovieDetail(slug);
   if (!data?.movie) return { title: 'Không tìm thấy phim' };
+
+  const firstGenreSlug = data.movie.category?.[0]?.slug;
+  if (firstGenreSlug) {
+    void getMoviesByGenre(firstGenreSlug, 1, { limit: 12 });
+  }
 
   const title = data.seoOnPage?.titleHead || data.movie.name;
   const description =
@@ -78,13 +149,6 @@ export default async function MovieDetailPage({ params }: MovieDetailProps) {
     : getImageUrl(movie.thumb_url || movie.poster_url);
 
   const firstGenreSlug = movie.category?.[0]?.slug;
-  const relatedRes = firstGenreSlug
-    ? await getMoviesByGenre(firstGenreSlug, 1, { limit: 12 })
-    : null;
-  const relatedMovies = (relatedRes?.items || [])
-    .filter((item) => item.slug !== movie.slug)
-    .slice(0, 6);
-
   const cleanSummary = movie.content ? movie.content.replace(/<[^>]+>/g, '').trim() : '';
 
   return (
@@ -234,29 +298,10 @@ export default async function MovieDetailPage({ params }: MovieDetailProps) {
         {/* Khu vực Đánh giá sao & Thảo luận cộng đồng chống Spoiler */}
         <MovieCommunitySection movieSlug={movie.slug} movieName={movie.name} />
 
-        {/* Phim cùng thể loại */}
-        {relatedMovies.length > 0 && (
-          <section className="mt-14">
-            <div className="mb-5 flex items-center justify-between">
-              <h2 className="font-display text-xl font-bold tracking-wide text-white uppercase md:text-2xl">
-                Phim cùng thể loại
-              </h2>
-              {firstGenreSlug && (
-                <Link
-                  href={`/the-loai/${firstGenreSlug}`}
-                  className="text-xs font-semibold text-[#9A9AA8] transition hover:text-[#E50914]"
-                >
-                  Xem thêm →
-                </Link>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-              {relatedMovies.map((item) => (
-                <MovieCard key={item._id} movie={item} />
-              ))}
-            </div>
-          </section>
-        )}
+        {/* Phim cùng thể loại stream bất đồng bộ không chặn khung chính */}
+        <Suspense fallback={<RelatedMoviesSkeleton />}>
+          <RelatedMoviesSection genreSlug={firstGenreSlug} currentSlug={movie.slug} />
+        </Suspense>
       </div>
     </div>
   );

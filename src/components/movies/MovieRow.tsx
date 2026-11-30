@@ -9,16 +9,28 @@ interface MovieRowProps {
   subtitle?: string;
   movies: Movie[];
   href?: string;
+  /** Đánh dấu hàng đầu tiên trên trang chủ để tải ưu tiên các thẻ đầu khung nhìn */
+  priorityFirstRow?: boolean;
 }
 
 /**
- * Hàng phim cuộn ngang hỗ trợ kéo chuột mượt và nút điều hướng trái/phải nổi ở hai mép
+ * Hàng phim cuộn ngang hỗ trợ kéo chuột mượt, nút điều hướng hai mép và tự hoãn vẽ khi nằm ngoài màn hình
  */
-export default function MovieRow({ title, subtitle, movies, href }: MovieRowProps) {
+export default function MovieRow({
+  title,
+  subtitle,
+  movies,
+  href,
+  priorityFirstRow = false,
+}: MovieRowProps) {
   if (!movies || movies.length === 0) return null;
 
   return (
-    <section className="mx-auto w-full max-w-[1600px] px-4 md:px-8 xl:px-12">
+    <section
+      className={`mx-auto w-full max-w-[1600px] px-4 md:px-8 xl:px-12 ${
+        priorityFirstRow ? '' : 'cv-row'
+      }`}
+    >
       <div className="mb-4 flex items-end justify-between gap-4">
         <div>
           <h2 className="font-display text-xl font-bold tracking-wide text-[#F2F2F5] uppercase md:text-2xl">
@@ -39,12 +51,16 @@ export default function MovieRow({ title, subtitle, movies, href }: MovieRowProp
       </div>
 
       <HorizontalRail ariaLabel={title} gapClassName="gap-3.5 md:gap-4">
-        {movies.map((movie) => (
+        {movies.map((movie, index) => (
           <div
             key={movie._id}
             className="w-[152px] shrink-0 snap-start sm:w-[172px] md:w-[196px] lg:w-[214px]"
           >
-            <MovieCard movie={movie} variant="poster" />
+            <MovieCard
+              movie={movie}
+              variant="poster"
+              priority={priorityFirstRow && index < 4}
+            />
           </div>
         ))}
       </HorizontalRail>

@@ -103,29 +103,91 @@ export function resetAllLocalPersonalization(): void {
   }
 }
 
+// Bộ chỉ mục O(1) trong RAM tự đồng bộ theo tham chiếu mảng gốc từ memoryCache của client.ts
+let lastProgressRawRef: MovieProgress[] | null = null;
+let cachedSortedProgress: MovieProgress[] = [];
+let cachedLatestProgressBySlug = new Map<string, MovieProgress>();
+let cachedProgressBySlugEp = new Map<string, MovieProgress>();
+
+let lastMyListRawRef: SavedMovie[] | null = null;
+let cachedSortedMyList: SavedMovie[] = [];
+let cachedSavedSlugs = new Set<string>();
+
+let lastLikesRawRef: MovieInteraction[] | null = null;
+let cachedSortedLikes: MovieInteraction[] = [];
+let cachedLikedSlugs = new Set<string>();
+
+let lastPrefsRawRef: Partial<PlayerPreferences> | null = null;
+let cachedResolvedPrefs: PlayerPreferences = DEFAULT_PLAYER_PREFS;
+
 /**
- * Đọc toàn bộ danh sách tiến độ xem phim, sắp xếp mới xem nhất lên đầu
+ * Đảm bảo chỉ mục tiến độ xem trong RAM luôn khớp với mảng hiện hành (O(1) khi không có ghi mới)
+ */
+function ensureProgressIndex(): void {
+  const raw = readStorageValue<MovieProgress[]>(WATCH_PROGRESS_KEY, []);
+  if (raw === lastProgressRawRef) return;
+
+  lastProgressRawRef = raw;
+  cachedSortedProgress = [...raw].sort((a, b) => b.updatedAt - a.updatedAt);
+  cachedLatestProgressBySlug = new Map();
+  cachedProgressBySlugEp = new Map();
+
+  for (const item of cachedSortedProgress) {
+    if (!cachedLatestProgressBySlug.has(item.slug)) {
+      cachedLatestProgressBySlug.set(item.slug, item);
+    }
+    cachedProgressBySlugEp.set(`${item.slug}:${item.episodeIndex}`, item);
+  }
+}
+
+/**
+ * Đảm bảo chỉ mục Set O(1) cho Danh sách của tôi luôn đồng bộ
+ */
+function ensureMyListIndex(): void {
+  const raw = readStorageValue<SavedMovie[]>(MY_LIST_KEY, []);
+  if (raw === lastMyListRawRef) return;
+
+  lastMyListRawRef = raw;
+  cachedSortedMyList = [...raw].sort((a, b) => b.addedAt - a.addedAt);
+  cachedSavedSlugs = new Set(cachedSortedMyList.map((item) => item.slug));
+}
+
+/**
+ * Đảm bảo chỉ mục Set O(1) cho danh sách Yêu thích luôn đồng bộ
+ */
+function ensureLikesIndex(): void {
+  const raw = readStorageValue<MovieInteraction[]>(LIKES_KEY, []);
+  if (raw === lastLikesRawRef) return;
+
+  lastLikesRawRef = raw;
+  cachedSortedLikes = [...raw].sort((a, b) => b.updatedAt - a.updatedAt);
+  cachedLikedSlugs = new Set(
+    cachedSortedLikes.filter((item) => item.liked).map((item) => item.slug),
+  );
+}
+
+/**
+ * Đọc toàn bộ danh sách tiến độ xem phim, sắp xếp mới xem nhất lên đầu (O(1) từ bộ nhớ đệm)
  */
 export function getWatchProgress(): MovieProgress[] {
-  return readStorageValue<MovieProgress[]>(WATCH_PROGRESS_KEY, []).sort(
-    (a, b) => b.updatedAt - a.updatedAt,
-  );
+  ensureProgressIndex();
+  return cachedSortedProgress;
 }
 
 /**
- * Lấy tiến độ mới nhất của một bộ phim theo slug (ưu tiên tập gần nhất người dùng xem)
+ * Lấy tiến độ mới nhất của một bộ phim theo slug bằng tra cứu Map O(1)
  */
 export function getLatestMovieProgress(slug: string): MovieProgress | null {
-  return getWatchProgress().find((item) => item.slug === slug) ?? null;
+  ensureProgressIndex();
+  return cachedLatestProgressBySlug.get(slug) ?? null;
 }
 
 /**
- * Lấy thời điểm đã lưu của đúng một tập phim (tự đọc cả key cũ watch-progress-* để không mất dữ liệu cũ)
+ * Lấy thời điểm đã lưu của đúng một tập phim qua Map O(1) (tự đọc cả key cũ watch-progress-* để không mất dữ liệu cũ)
  */
 export function getEpisodeProgress(slug: string, episodeIndex: number): MovieProgress | null {
-  const existing = getWatchProgress().find(
-    (item) => item.slug === slug && item.episodeIndex === episodeIndex,
-  );
+  ensureProgressIndex();
+  const existing = cachedProgressBySlugEp.get(`${slug}:${episodeIndex}`);
   if (existing) return existing;
 
   // Hỗ trợ tương thích ngược với key localStorage phiên bản trước
@@ -243,13 +305,18 @@ export function clearEpisodeProgress(slug: string, episodeIndex: number): void {
 }
 
 /**
- * Đọc tùy chọn trình phát (tự chuyển tập, tắt đèn, ngôn ngữ server ưa thích)
+ * Đọc tùy chọn trình phát (tự chuyển tập, tắt đèn, ngôn ngữ server ưa thích) từ bộ đệm O(1)
  */
 export function getPlayerPreferences(): PlayerPreferences {
-  return {
-    ...DEFAULT_PLAYER_PREFS,
-    ...readStorageValue<Partial<PlayerPreferences>>(PLAYER_PREFS_KEY, {}),
-  };
+  const raw = readStorageValue<Partial<PlayerPreferences>>(PLAYER_PREFS_KEY, {});
+  if (raw !== lastPrefsRawRef) {
+    lastPrefsRawRef = raw;
+    cachedResolvedPrefs = {
+      ...DEFAULT_PLAYER_PREFS,
+      ...raw,
+    };
+  }
+  return cachedResolvedPrefs;
 }
 
 /**
@@ -268,17 +335,19 @@ export function savePlayerPreferences(partial: Partial<PlayerPreferences>): Play
 }
 
 /**
- * Lấy danh sách phim người dùng đã lưu
+ * Lấy danh sách phim người dùng đã lưu (đã sắp xếp sẵn trong RAM)
  */
 export function getMyList(): SavedMovie[] {
-  return readStorageValue<SavedMovie[]>(MY_LIST_KEY, []).sort((a, b) => b.addedAt - a.addedAt);
+  ensureMyListIndex();
+  return cachedSortedMyList;
 }
 
 /**
- * Kiểm tra một phim đã có trong Danh sách của tôi hay chưa
+ * Kiểm tra một phim đã có trong Danh sách của tôi hay chưa bằng tra cứu Set O(1)
  */
 export function isMovieSaved(slug: string): boolean {
-  return getMyList().some((movie) => movie.slug === slug);
+  ensureMyListIndex();
+  return cachedSavedSlugs.has(slug);
 }
 
 /**
@@ -349,19 +418,19 @@ export function removeSavedMovie(slug: string): void {
 }
 
 /**
- * Lấy danh sách trạng thái yêu thích
+ * Lấy danh sách trạng thái yêu thích (đã sắp xếp sẵn trong RAM)
  */
 export function getLikes(): MovieInteraction[] {
-  return readStorageValue<MovieInteraction[]>(LIKES_KEY, []).sort(
-    (a, b) => b.updatedAt - a.updatedAt,
-  );
+  ensureLikesIndex();
+  return cachedSortedLikes;
 }
 
 /**
- * Kiểm tra người dùng đã thích bộ phim hay chưa
+ * Kiểm tra người dùng đã thích bộ phim hay chưa bằng tra cứu Set O(1)
  */
 export function isMovieLiked(slug: string): boolean {
-  return getLikes().some((item) => item.slug === slug && item.liked);
+  ensureLikesIndex();
+  return cachedLikedSlugs.has(slug);
 }
 
 /**

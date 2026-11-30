@@ -8,7 +8,7 @@ import type {
   MovieReview,
   MovieSnapshotJson,
 } from '@/types/supabase';
-import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { loadBrowserSupabaseClient } from '@/lib/supabase/lazy-client';
 import { isSchemaMissingError } from '@/lib/sync/remote';
 
 /**
@@ -56,7 +56,7 @@ export async function fetchUserCollections(userId: string): Promise<{
   collections: MovieCollection[];
   schemaMissing: boolean;
 }> {
-  const supabase = createBrowserSupabaseClient();
+  const supabase = await loadBrowserSupabaseClient();
   if (!supabase) return { collections: [], schemaMissing: false };
 
   const { data: cols, error } = await supabase
@@ -121,7 +121,7 @@ export async function createMovieCollection(
     return { collection: null, error: 'Vui lòng nhập tên bộ sưu tập.' };
   }
 
-  const supabase = createBrowserSupabaseClient();
+  const supabase = await loadBrowserSupabaseClient();
   if (!supabase) {
     return { collection: null, error: 'Chưa kết nối Supabase.' };
   }
@@ -160,7 +160,7 @@ export async function updateMovieCollection(
   collectionId: string,
   patch: { name?: string; description?: string; is_public?: boolean },
 ): Promise<boolean> {
-  const supabase = createBrowserSupabaseClient();
+  const supabase = await loadBrowserSupabaseClient();
   if (!supabase) return false;
 
   const { error } = await supabase
@@ -175,7 +175,7 @@ export async function updateMovieCollection(
  * Xóa một bộ sưu tập cá nhân
  */
 export async function deleteMovieCollection(collectionId: string): Promise<boolean> {
-  const supabase = createBrowserSupabaseClient();
+  const supabase = await loadBrowserSupabaseClient();
   if (!supabase) return false;
 
   const { error } = await supabase.from('collections').delete().eq('id', collectionId);
@@ -190,7 +190,7 @@ export async function fetchCollectionIdsContainingMovie(
   movieSlug: string,
 ): Promise<Set<string>> {
   if (collectionIds.length === 0) return new Set();
-  const supabase = createBrowserSupabaseClient();
+  const supabase = await loadBrowserSupabaseClient();
   if (!supabase) return new Set();
 
   const { data } = await supabase
@@ -210,7 +210,7 @@ export async function toggleMovieInCollection(
   movie: Movie,
   shouldAdd: boolean,
 ): Promise<boolean> {
-  const supabase = createBrowserSupabaseClient();
+  const supabase = await loadBrowserSupabaseClient();
   if (!supabase) return false;
 
   if (shouldAdd) {
@@ -250,7 +250,7 @@ export async function fetchCollectionWithItems(collectionId: string): Promise<{
   ownerName: string;
   ownerAvatar: string | null;
 }> {
-  const supabase = createBrowserSupabaseClient();
+  const supabase = await loadBrowserSupabaseClient();
   if (!supabase) {
     return { collection: null, items: [], ownerName: 'Thành viên', ownerAvatar: null };
   }
@@ -288,8 +288,11 @@ export async function fetchCollectionWithItems(collectionId: string): Promise<{
   };
 }
 
+let reviewsRpcSupported: boolean | null = null;
+
 /**
- * Tải danh sách đánh giá/bình luận của một bộ phim kèm điểm trung bình và hồ sơ người viết
+ * Tải danh sách đánh giá/bình luận của một bộ phim kèm điểm trung bình và hồ sơ người viết.
+ * Ưu tiên gọi RPC 1-RTT (get_movie_reviews_bundle), tự động dự phòng về truy vấn 2 bước nếu chưa chạy migration 0002.
  */
 export async function fetchMovieReviewsBundle(movieSlug: string): Promise<{
   reviews: MovieReview[];
@@ -302,9 +305,39 @@ export async function fetchMovieReviewsBundle(movieSlug: string): Promise<{
     review_count: 0,
   };
 
-  const supabase = createBrowserSupabaseClient();
+  const supabase = await loadBrowserSupabaseClient();
   if (!supabase) {
     return { reviews: [], stats: emptyStats, schemaMissing: false };
+  }
+
+  // Đường cao tốc 1-RTT qua hàm SQL gộp bảng profiles và tính AVG toàn cục trên Postgres
+  if (reviewsRpcSupported !== false) {
+    const { data: rpcData, error: rpcError } = await supabase.rpc('get_movie_reviews_bundle', {
+      p_movie_slug: movieSlug,
+      p_limit: 60,
+    });
+
+    if (!rpcError && rpcData && typeof rpcData === 'object') {
+      reviewsRpcSupported = true;
+      const payload = rpcData as {
+        stats?: Partial<MovieRatingStats>;
+        reviews?: MovieReview[];
+      };
+      return {
+        schemaMissing: false,
+        stats: {
+          average_rating: Number(payload.stats?.average_rating) || 0,
+          rating_count: Number(payload.stats?.rating_count) || 0,
+          review_count: Number(payload.stats?.review_count) || 0,
+        },
+        reviews: Array.isArray(payload.reviews) ? payload.reviews : [],
+      };
+    }
+
+    // Nếu hàm RPC chưa tồn tại (PGRST202 / 42883), ghi nhớ để không gọi lại ở các lần chuyển phim kế tiếp
+    if (rpcError) {
+      reviewsRpcSupported = false;
+    }
   }
 
   const { data: rawReviews, error } = await supabase
@@ -390,7 +423,7 @@ export async function submitMovieReview(params: {
     return { review: null, error: 'Nội dung bình luận tối đa 1500 ký tự.' };
   }
 
-  const supabase = createBrowserSupabaseClient();
+  const supabase = await loadBrowserSupabaseClient();
   if (!supabase) {
     return { review: null, error: 'Chưa kết nối Supabase.' };
   }
@@ -427,7 +460,7 @@ export async function submitMovieReview(params: {
  * Xóa bình luận của chính người dùng đang đăng nhập
  */
 export async function removeMovieReview(reviewId: string, userId: string): Promise<boolean> {
-  const supabase = createBrowserSupabaseClient();
+  const supabase = await loadBrowserSupabaseClient();
   if (!supabase) return false;
 
   const { error } = await supabase

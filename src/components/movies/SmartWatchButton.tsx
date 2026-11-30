@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { Play } from 'lucide-react';
-import { usePersonalization } from '@/hooks/usePersonalization';
+import { useLatestMovieProgress } from '@/hooks/usePersonalization';
 import { formatDurationTime } from '@/components/player/useVidstackHls';
 
 interface SmartWatchButtonProps {
@@ -11,11 +11,10 @@ interface SmartWatchButtonProps {
 }
 
 /**
- * Nút Xem phim thông minh: tự động hiển thị "Tiếp tục Tập X (mm:ss)" nếu người dùng đã xem dở phim này
+ * Nút Xem phim thông minh: tự động hiển thị "Tiếp tục Tập X (mm:ss)" bằng tra cứu Map O(1)
  */
 export default function SmartWatchButton({ slug, firstEpisodeName }: SmartWatchButtonProps) {
-  const { watchProgress } = usePersonalization();
-  const saved = watchProgress.find((item) => item.slug === slug);
+  const saved = useLatestMovieProgress(slug);
 
   const href = saved
     ? `/xem-phim/${slug}?tap=${saved.episodeIndex + 1}${

@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Check, Play, Search, Sparkles } from 'lucide-react';
-import type { Episode, MovieProgress } from '@/types';
-import { usePersonalization } from '@/hooks/usePersonalization';
+import type { Episode } from '@/types';
+import { useWatchedEpisodesMap } from '@/hooks/usePersonalization';
 
 interface EpisodePanelProps {
   servers: Episode[];
@@ -21,9 +21,9 @@ interface EpisodePanelProps {
 const EPISODES_PER_CHUNK = 50;
 
 /**
- * Bảng chọn server và danh sách tập phim có phân đoạn, lọc nhanh và đánh dấu tập đã xem
+ * Bảng chọn server và danh sách tập phim có phân đoạn, lọc nhanh và đánh dấu tập đã xem (memo hóa chống re-render)
  */
-export default function EpisodePanel({
+function EpisodePanel({
   servers,
   movieSlug,
   activeServerIndex,
@@ -44,19 +44,8 @@ export default function EpisodePanel({
   const activeChunk = manualChunk?.key === chunkSyncKey ? manualChunk.chunk : defaultChunk;
 
   const [filterText, setFilterText] = useState('');
-  const { watchProgress } = usePersonalization();
+  const watchedMap = useWatchedEpisodesMap(movieSlug);
   const activeItemRef = useRef<HTMLButtonElement | HTMLAnchorElement | null>(null);
-
-  // Tính bản đồ tập đã xem từ store cá nhân hóa (tự đồng bộ khi tiến độ cập nhật)
-  const watchedMap = useMemo(() => {
-    const map: Record<number, MovieProgress> = {};
-    for (const item of watchProgress) {
-      if (item.slug === movieSlug) {
-        map[item.episodeIndex] = item;
-      }
-    }
-    return map;
-  }, [movieSlug, watchProgress]);
 
   // Tự cuộn tập đang phát vào tầm nhìn trong thanh bên
   useEffect(() => {
@@ -296,3 +285,5 @@ export default function EpisodePanel({
     </div>
   );
 }
+
+export default memo(EpisodePanel);

@@ -69,6 +69,7 @@ export default async function HomePage() {
           subtitle="Tuyển chọn các tập và phim mới lên sóng"
           movies={updatedToday}
           href="/danh-sach/phim-moi"
+          priorityFirstRow
         />
 
         <TopTenRow movies={topTenMovies} />

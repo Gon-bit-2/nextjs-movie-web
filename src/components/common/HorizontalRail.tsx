@@ -15,7 +15,8 @@ interface HorizontalRailProps {
 const DRAG_THRESHOLD_PX = 6;
 
 /**
- * Thanh trượt ngang dùng chung hỗ trợ kéo chuột (drag-to-scroll), cuộn cảm ứng và nút mũi tên trái/phải thông minh
+ * Thanh trượt ngang dùng chung hỗ trợ kéo chuột (drag-to-scroll), cuộn cảm ứng và nút mũi tên trái/phải.
+ * Tối ưu hiệu năng: khóa đo kích thước theo requestAnimationFrame và chỉ gắn listener chuột khi đang kéo thực sự.
  */
 export default function HorizontalRail({
   children,
@@ -24,26 +25,38 @@ export default function HorizontalRail({
   showArrows = true,
 }: HorizontalRailProps) {
   const railRef = useRef<HTMLDivElement>(null);
-  const isPointerDownRef = useRef(false);
+  const rafIdRef = useRef<number | null>(null);
   const startXRef = useRef(0);
   const startScrollLeftRef = useRef(0);
   const movedBeyondThresholdRef = useRef(false);
   const suppressClickRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const [isDragging, setIsDragging] = useState(false);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
   /**
-   * Kiểm tra vị trí cuộn hiện tại để ẩn/hiện chính xác 2 nút mũi tên trái và phải
+   * Kiểm tra vị trí cuộn hiện tại để ẩn/hiện chính xác 2 nút mũi tên trái và phải (chỉ setState khi đổi trạng thái)
    */
-  const updateScrollEdges = useCallback(() => {
+  const measureScrollEdges = useCallback(() => {
+    rafIdRef.current = null;
     const el = railRef.current;
     if (!el) return;
     const maxScroll = el.scrollWidth - el.clientWidth;
-    setCanScrollLeft(el.scrollLeft > 8);
-    setCanScrollRight(maxScroll - el.scrollLeft > 8);
+    const nextLeft = el.scrollLeft > 8;
+    const nextRight = maxScroll - el.scrollLeft > 8;
+    setCanScrollLeft((prev) => (prev === nextLeft ? prev : nextLeft));
+    setCanScrollRight((prev) => (prev === nextRight ? prev : nextRight));
   }, []);
+
+  /**
+   * Gom các lần gọi đo vị trí cuộn liên tiếp vào tối đa 1 lần mỗi khung hình màn hình (60/120Hz)
+   */
+  const scheduleEdgeUpdate = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = window.requestAnimationFrame(measureScrollEdges);
+  }, [measureScrollEdges]);
 
   /**
    * Cuộn hàng ngang sang trái hoặc phải bằng nút mũi tên
@@ -58,37 +71,60 @@ export default function HorizontalRail({
     });
   }, []);
 
-  // Cập nhật trạng thái biên cuộn khi scroll hoặc thay đổi kích thước khung nhìn
+  // Cập nhật trạng thái biên cuộn khi khởi tạo hoặc thay đổi kích thước khung nhìn
   useEffect(() => {
     const el = railRef.current;
-    if (!el) return;
+    if (!el) return undefined;
 
-    updateScrollEdges();
-    const observer = new ResizeObserver(updateScrollEdges);
+    scheduleEdgeUpdate();
+    const observer = new ResizeObserver(scheduleEdgeUpdate);
     observer.observe(el);
 
-    return () => observer.disconnect();
-  }, [updateScrollEdges]);
+    return () => {
+      observer.disconnect();
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, [scheduleEdgeUpdate]);
 
-  // Xử lý kéo chuột toàn cục trên window để thả chuột ngoài vùng hàng vẫn dừng mượt
-  useEffect(() => {
-    const handleMouseMove = (event: MouseEvent) => {
-      if (!isPointerDownRef.current || !railRef.current) return;
+  /**
+   * Bắt đầu phiên kéo ngang khi nhấn chuột trái — chỉ gắn listener mousemove/mouseup trong suốt lúc đang giữ chuột
+   */
+  const handleMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !railRef.current) return;
 
-      const deltaX = event.clientX - startXRef.current;
+    dragCleanupRef.current?.();
+    movedBeyondThresholdRef.current = false;
+    startXRef.current = event.clientX;
+    startScrollLeftRef.current = railRef.current.scrollLeft;
+
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const el = railRef.current;
+      if (!el) return;
+
+      const deltaX = moveEvent.clientX - startXRef.current;
       if (!movedBeyondThresholdRef.current && Math.abs(deltaX) > DRAG_THRESHOLD_PX) {
         movedBeyondThresholdRef.current = true;
         setIsDragging(true);
       }
 
       if (movedBeyondThresholdRef.current) {
-        railRef.current.scrollLeft = startScrollLeftRef.current - deltaX;
+        el.scrollLeft = startScrollLeftRef.current - deltaX;
       }
     };
 
+    const cleanupListeners = () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+      dragCleanupRef.current = null;
+    };
+
     const handleMouseUp = () => {
-      if (!isPointerDownRef.current) return;
-      isPointerDownRef.current = false;
+      cleanupListeners();
 
       if (movedBeyondThresholdRef.current) {
         suppressClickRef.current = true;
@@ -99,27 +135,12 @@ export default function HorizontalRail({
 
       movedBeyondThresholdRef.current = false;
       setIsDragging(false);
-      updateScrollEdges();
+      scheduleEdgeUpdate();
     };
 
-    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
     window.addEventListener('mouseup', handleMouseUp);
-
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, [updateScrollEdges]);
-
-  /**
-   * Bắt đầu phiên kéo ngang khi người dùng nhấn chuột trái trên hàng
-   */
-  const handleMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !railRef.current) return;
-    isPointerDownRef.current = true;
-    movedBeyondThresholdRef.current = false;
-    startXRef.current = event.clientX;
-    startScrollLeftRef.current = railRef.current.scrollLeft;
+    dragCleanupRef.current = cleanupListeners;
   };
 
   /**
@@ -142,7 +163,7 @@ export default function HorizontalRail({
             type="button"
             onClick={() => scrollByStep('left')}
             aria-label={`Cuộn trái ${ariaLabel}`}
-            className="pointer-events-auto ml-1 flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#14141A]/90 text-white shadow-lg backdrop-blur-md transition hover:scale-105 hover:border-[#E50914] hover:bg-[#E50914]"
+            className="pointer-events-auto ml-1 flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#14141A]/95 text-white shadow-lg transition hover:scale-105 hover:border-[#E50914] hover:bg-[#E50914]"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
@@ -153,7 +174,7 @@ export default function HorizontalRail({
       <div
         ref={railRef}
         aria-label={ariaLabel}
-        onScroll={updateScrollEdges}
+        onScroll={scheduleEdgeUpdate}
         onMouseDown={handleMouseDown}
         onClickCapture={handleClickCapture}
         onDragStart={(e) => e.preventDefault()}
@@ -173,7 +194,7 @@ export default function HorizontalRail({
             type="button"
             onClick={() => scrollByStep('right')}
             aria-label={`Cuộn phải ${ariaLabel}`}
-            className="pointer-events-auto mr-1 flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#14141A]/90 text-white shadow-lg backdrop-blur-md transition hover:scale-105 hover:border-[#E50914] hover:bg-[#E50914]"
+            className="pointer-events-auto mr-1 flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#14141A]/95 text-white shadow-lg transition hover:scale-105 hover:border-[#E50914] hover:bg-[#E50914]"
           >
             <ChevronRight className="h-5 w-5" />
           </button>

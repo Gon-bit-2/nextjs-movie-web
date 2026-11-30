@@ -1,7 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
-import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { loadBrowserSupabaseClient } from '@/lib/supabase/lazy-client';
 import { mergePersonalizationBundles } from '@/lib/storage/merge';
 import {
   MAX_PROGRESS_ITEMS,
@@ -12,27 +12,10 @@ import {
   getWatchProgress,
   hydratePersonalizationFromCloud,
   subscribePersonalizationMutations,
-  type PersonalizationMutation,
 } from '@/lib/storage/movie-personalization';
-import {
-  clearSyncQueue,
-  enqueueSyncMutation,
-  readSyncQueue,
-  replaceSyncQueue,
-} from './queue';
-import {
-  executeRemoteMutation,
-  pullCloudPersonalization,
-  pushBundleToCloud,
-} from './remote';
+import { clearSyncQueue, enqueueSyncMutation, readSyncQueue, replaceSyncQueue } from './queue';
 
-export type SyncStateKind =
-  | 'idle'
-  | 'syncing'
-  | 'synced'
-  | 'offline'
-  | 'schema_missing'
-  | 'error';
+export type SyncStateKind = 'idle' | 'syncing' | 'synced' | 'offline' | 'schema_missing' | 'error';
 
 export interface SyncStatusSnapshot {
   state: SyncStateKind;
@@ -58,6 +41,7 @@ let isPulling = false;
 let engineCleanup: (() => void) | null = null;
 
 const DEBOUNCE_FLUSH_MS = 2000;
+const MIN_VISIBILITY_PULL_INTERVAL_MS = 60_000;
 
 /**
  * Cập nhật snapshot trạng thái đồng bộ và thông báo cho mọi component đang theo dõi
@@ -85,33 +69,18 @@ export async function flushSyncQueueNow(): Promise<void> {
     return;
   }
 
-  const supabase = createBrowserSupabaseClient();
-  if (!supabase) return;
-
   const queue = readSyncQueue();
   if (queue.length === 0) return;
+
+  const [supabase, remote] = await Promise.all([loadBrowserSupabaseClient(), import('./remote')]);
+  if (!supabase) return;
 
   isFlushing = true;
   updateStatus({ state: 'syncing', pendingCount: queue.length });
 
-  const remaining: PersonalizationMutation[] = [];
-  let hitSchemaMissing = false;
-
   try {
-    for (let i = 0; i < queue.length; i += 1) {
-      const op = queue[i];
-      if (!activeUserId) break;
-
-      const res = await executeRemoteMutation(supabase, activeUserId, op);
-      if (!res.ok) {
-        if (res.schemaMissing) {
-          hitSchemaMissing = true;
-          remaining.push(...queue.slice(i));
-          break;
-        }
-        remaining.push(op);
-      }
-    }
+      const { remaining, schemaMissing: hitSchemaMissing } =
+        await remote.executeRemoteMutationsBatch(supabase, activeUserId, queue);
 
     replaceSyncQueue(remaining);
 
@@ -152,7 +121,7 @@ export async function syncWithCloudNow(options: { pushMerged?: boolean } = {}): 
     return;
   }
 
-  const supabase = createBrowserSupabaseClient();
+  const [supabase, remote] = await Promise.all([loadBrowserSupabaseClient(), import('./remote')]);
   if (!supabase) return;
 
   isPulling = true;
@@ -165,7 +134,7 @@ export async function syncWithCloudNow(options: { pushMerged?: boolean } = {}): 
     const userIdSnapshot = activeUserId;
     if (!userIdSnapshot) return;
 
-    const pulled = await pullCloudPersonalization(supabase, userIdSnapshot);
+    const pulled = await remote.pullCloudPersonalization(supabase, userIdSnapshot);
     if (pulled.status === 'schema_missing') {
       updateStatus({ state: 'schema_missing', pendingCount: readSyncQueue().length });
       return;
@@ -197,7 +166,7 @@ export async function syncWithCloudNow(options: { pushMerged?: boolean } = {}): 
     });
 
     if (options.pushMerged) {
-      await pushBundleToCloud(supabase, userIdSnapshot, fullMerged);
+      await remote.pushBundleToCloud(supabase, userIdSnapshot, fullMerged);
     }
 
     updateStatus({
@@ -236,7 +205,10 @@ export function startSyncEngineForUser(userId: string): void {
 
   const handleVisibility = () => {
     if (document.visibilityState === 'visible') {
-      void syncWithCloudNow({ pushMerged: false });
+      const lastSync = currentSnapshot.lastSyncedAt;
+      if (!lastSync || Date.now() - lastSync >= MIN_VISIBILITY_PULL_INTERVAL_MS) {
+        void syncWithCloudNow({ pushMerged: false });
+      }
     } else if (document.visibilityState === 'hidden') {
       void flushSyncQueueNow();
     }

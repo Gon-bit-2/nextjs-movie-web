@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { preconnect, prefetchDNS } from 'react-dom';
 import { Be_Vietnam_Pro, Oswald } from 'next/font/google';
 import './globals.css';
 import Header from '@/components/layout/Header';
@@ -51,6 +52,11 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Mở sẵn kết nối TLS/DNS tới CDN ảnh phim ngay từ gói HTML đầu tiên
+  preconnect('https://phimimg.com', { crossOrigin: 'anonymous' });
+  preconnect('https://image.tmdb.org', { crossOrigin: 'anonymous' });
+  prefetchDNS('https://phimapi.com');
+
   const [genresRaw, countriesRaw] = await Promise.all([getGenres(), getCountries()]);
 
   const genres =

@@ -67,7 +67,7 @@ export default function LoadMore({
         void loadNextPage();
       }
     },
-    { threshold: 0, skip: !hasMore },
+    { threshold: 0, rootMargin: '450px 0px', skip: !hasMore },
   );
 
   if (!hasMore && movies.length === 0) return null;
@@ -75,7 +75,7 @@ export default function LoadMore({
   return (
     <>
       {movies.length > 0 && (
-        <div className="col-span-full mt-4 grid w-full grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 md:gap-4 lg:grid-cols-5 xl:grid-cols-6">
+        <div className="cv-grid-batch col-span-full mt-4 grid w-full grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 md:gap-4 lg:grid-cols-5 xl:grid-cols-6">
           {movies.map((movie, index) => (
             <MovieCard key={`${movie._id}-${index}`} movie={movie} variant="poster" />
           ))}

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { loadBrowserSupabaseClient } from '@/lib/supabase/lazy-client';
 import { getSupabaseEnv } from '@/lib/supabase/env';
 import { mapAuthErrorToVietnamese } from '@/lib/auth/errors';
 import { sanitizeRedirectPath } from '@/lib/auth/redirect';
@@ -48,7 +48,7 @@ export default function GoogleOAuthButton({
   const handleGoogleSignIn = async () => {
     setIsPending(true);
     try {
-      const supabase = createBrowserSupabaseClient();
+      const supabase = await loadBrowserSupabaseClient();
       if (!supabase) {
         onError?.('Chưa cấu hình kết nối Supabase trong biến môi trường.');
         setIsPending(false);

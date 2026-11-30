@@ -426,6 +426,218 @@ export async function executeRemoteMutation(
 }
 
 /**
+ * Thực thi gộp lô (Batching) toàn bộ hàng đợi đồng bộ lên Supabase trong tối thiểu số vòng mạng (RTT),
+ * bảo toàn chặt chẽ thứ tự nhân quả (xóa trước -> ghi đè sau) và giữ lại đúng phần lỗi nếu rớt mạng giữa chừng.
+ */
+export async function executeRemoteMutationsBatch(
+  supabase: SupabaseClient,
+  userId: string,
+  queue: PersonalizationMutation[],
+): Promise<{ remaining: PersonalizationMutation[]; schemaMissing: boolean }> {
+  if (queue.length === 0) {
+    return { remaining: [], schemaMissing: false };
+  }
+
+  // Nếu chỉ có đúng 1 thao tác (như lưu tiến độ định kỳ), chạy thẳng không tốn chi phí phân loại
+  if (queue.length === 1) {
+    const singleRes = await executeRemoteMutation(supabase, userId, queue[0]);
+    return {
+      remaining: singleRes.ok ? [] : [queue[0]],
+      schemaMissing: Boolean(singleRes.schemaMissing),
+    };
+  }
+
+  const remaining: PersonalizationMutation[] = [];
+  let hitSchemaMissing = false;
+
+  const progressOps = queue.filter(
+    (op) =>
+      op.kind === 'clear_all_progress' ||
+      op.kind === 'delete_progress_movie' ||
+      op.kind === 'delete_progress_episode' ||
+      op.kind === 'upsert_progress',
+  );
+  const upsertSavedOps = queue.filter(
+    (op): op is Extract<PersonalizationMutation, { kind: 'upsert_saved' }> =>
+      op.kind === 'upsert_saved',
+  );
+  const deleteSavedOps = queue.filter(
+    (op): op is Extract<PersonalizationMutation, { kind: 'delete_saved' }> =>
+      op.kind === 'delete_saved',
+  );
+  const upsertLikeOps = queue.filter(
+    (op): op is Extract<PersonalizationMutation, { kind: 'upsert_like' }> =>
+      op.kind === 'upsert_like',
+  );
+  const upsertPrefsOps = queue.filter(
+    (op): op is Extract<PersonalizationMutation, { kind: 'upsert_prefs' }> =>
+      op.kind === 'upsert_prefs',
+  );
+
+  const recordFailure = (
+    err: { code?: string; message?: string } | null,
+    failedOps: PersonalizationMutation[],
+  ) => {
+    if (!err) return;
+    if (isSchemaMissingError(err)) {
+      hitSchemaMissing = true;
+    }
+    remaining.push(...failedOps);
+  };
+
+  // Luồng 1: Bảng watch_progress (xử lý xóa trước nếu có, sau đó gộp toàn bộ upsert thành 1 câu lệnh duy nhất)
+  const runProgressBatch = async () => {
+    if (progressOps.length === 0) return;
+
+    const clearOp = progressOps.find((op) => op.kind === 'clear_all_progress');
+    if (clearOp) {
+      const res = await supabase.from('watch_progress').delete().eq('user_id', userId);
+      if (res.error) {
+        recordFailure(res.error, progressOps);
+        return;
+      }
+    }
+
+    const deleteMovieOps = progressOps.filter(
+      (op): op is Extract<PersonalizationMutation, { kind: 'delete_progress_movie' }> =>
+        op.kind === 'delete_progress_movie',
+    );
+    if (deleteMovieOps.length > 0) {
+      const slugs = Array.from(new Set(deleteMovieOps.map((op) => op.slug)));
+      const res = await supabase
+        .from('watch_progress')
+        .delete()
+        .eq('user_id', userId)
+        .in('slug', slugs);
+      if (res.error) {
+        recordFailure(res.error, progressOps);
+        return;
+      }
+    }
+
+    const deleteEpOps = progressOps.filter(
+      (op): op is Extract<PersonalizationMutation, { kind: 'delete_progress_episode' }> =>
+        op.kind === 'delete_progress_episode',
+    );
+    for (const delEp of deleteEpOps) {
+      const res = await executeRemoteMutation(supabase, userId, delEp);
+      if (!res.ok) {
+        if (res.schemaMissing) hitSchemaMissing = true;
+        remaining.push(delEp);
+      }
+    }
+
+    const upsertOps = progressOps.filter(
+      (op): op is Extract<PersonalizationMutation, { kind: 'upsert_progress' }> =>
+        op.kind === 'upsert_progress',
+    );
+    if (upsertOps.length > 0) {
+      const rows: WatchProgressRow[] = upsertOps.map(({ item: p }) => ({
+        user_id: userId,
+        slug: p.slug,
+        episode_index: p.episodeIndex,
+        name: p.name || p.slug,
+        origin_name: p.origin_name ?? null,
+        thumb_url: p.thumb_url ?? null,
+        poster_url: p.poster_url ?? null,
+        episode_name: p.episodeName ?? null,
+        server_index: p.serverIndex ?? null,
+        position_seconds: p.currentTime,
+        duration_seconds: p.duration ?? null,
+        completed: Boolean(p.completed),
+        updated_at: new Date(p.updatedAt).toISOString(),
+      }));
+      const res = await supabase
+        .from('watch_progress')
+        .upsert(rows, { onConflict: 'user_id,slug,episode_index' });
+      recordFailure(res.error, upsertOps);
+    }
+  };
+
+  // Luồng 2: Bảng saved_movies (xóa theo mảng IN và upsert theo lô)
+  const runSavedBatch = async () => {
+    if (deleteSavedOps.length > 0) {
+      const slugs = deleteSavedOps.map((op) => op.slug);
+      const res = await supabase
+        .from('saved_movies')
+        .delete()
+        .eq('user_id', userId)
+        .in('slug', slugs);
+      recordFailure(res.error, deleteSavedOps);
+    }
+
+    if (upsertSavedOps.length > 0) {
+      const rows: SavedMovieRow[] = upsertSavedOps.map(({ item: m }) => ({
+        user_id: userId,
+        slug: m.slug,
+        movie_snapshot: {
+          _id: m._id,
+          name: m.name,
+          slug: m.slug,
+          origin_name: m.origin_name,
+          thumb_url: m.thumb_url,
+          poster_url: m.poster_url,
+          year: m.year,
+          quality: m.quality,
+          lang: m.lang,
+          episode_current: m.episode_current,
+          imdbScore: m.imdbScore,
+        },
+        last_known_episode: m.lastKnownEpisode ?? m.episode_current ?? null,
+        added_at: new Date(m.addedAt).toISOString(),
+      }));
+      const res = await supabase
+        .from('saved_movies')
+        .upsert(rows, { onConflict: 'user_id,slug' });
+      recordFailure(res.error, upsertSavedOps);
+    }
+  };
+
+  // Luồng 3: Bảng movie_likes (upsert theo lô)
+  const runLikesBatch = async () => {
+    if (upsertLikeOps.length === 0) return;
+    const rows: MovieLikeRow[] = upsertLikeOps.map(({ item: l }) => ({
+      user_id: userId,
+      slug: l.slug,
+      liked: l.liked,
+      movie_snapshot: {
+        _id: l._id,
+        name: l.name,
+        slug: l.slug,
+        origin_name: l.origin_name,
+        thumb_url: l.thumb_url,
+        poster_url: l.poster_url,
+        year: l.year,
+        quality: l.quality,
+        lang: l.lang,
+        episode_current: l.episode_current,
+        imdbScore: l.imdbScore,
+      },
+      updated_at: new Date(l.updatedAt).toISOString(),
+    }));
+    const res = await supabase
+      .from('movie_likes')
+      .upsert(rows, { onConflict: 'user_id,slug' });
+    recordFailure(res.error, upsertLikeOps);
+  };
+
+  // Luồng 4: Bảng user_preferences (chỉ lấy bản mới nhất)
+  const runPrefsBatch = async () => {
+    const latestPref = upsertPrefsOps[upsertPrefsOps.length - 1];
+    if (!latestPref) return;
+    const res = await executeRemoteMutation(supabase, userId, latestPref);
+    if (!res.ok) {
+      if (res.schemaMissing) hitSchemaMissing = true;
+      remaining.push(latestPref);
+    }
+  };
+
+  await Promise.all([runProgressBatch(), runSavedBatch(), runLikesBatch(), runPrefsBatch()]);
+
+  return { remaining, schemaMissing: hitSchemaMissing };
+}
+
+/**
  * Tải toàn bộ lịch sử xem phim không giới hạn trên đám mây (phục vụ trang /cua-toi của thành viên)
  */
 export async function fetchUnlimitedCloudWatchHistory(

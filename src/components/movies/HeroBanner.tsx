@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useOnInView } from 'react-intersection-observer';
 import { ChevronLeft, ChevronRight, Info, Play, Star } from 'lucide-react';
 import type { Movie } from '@/types';
 import { getImageUrl, getMovieScore } from '@/lib/services/movie';
@@ -21,6 +22,12 @@ export default function HeroBanner({ movies }: HeroBannerProps) {
   const slides = movies.slice(0, 5);
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const [isVisible, setIsVisible] = useState(true);
+  const [canPreloadNext, setCanPreloadNext] = useState(false);
+
+  const heroSectionRef = useOnInView((inView) => {
+    setIsVisible(inView);
+  });
 
   const goNext = useCallback(() => {
     setActiveIndex((prev) => (prev + 1) % slides.length);
@@ -30,21 +37,39 @@ export default function HeroBanner({ movies }: HeroBannerProps) {
     setActiveIndex((prev) => (prev - 1 + slides.length) % slides.length);
   }, [slides.length]);
 
-  // Tự động chuyển slide mỗi 8 giây và tạm dừng khi người dùng di chuột vào
+  // Trì hoãn tải trước ảnh slide kế tiếp 1.5s sau khi trang hiện xong để nhường 100% băng thông cho LCP của slide đầu
   useEffect(() => {
-    if (slides.length <= 1 || isPaused) return;
-    const timer = window.setInterval(goNext, AUTO_SLIDE_MS);
+    if (slides.length <= 1) return undefined;
+    const timer = window.setTimeout(() => setCanPreloadNext(true), 1500);
+    return () => window.clearTimeout(timer);
+  }, [slides.length]);
+
+  // Tự động chuyển slide mỗi 8 giây; tự động tạm dừng khi di chuột vào, cuộn khuất hoặc chuyển sang tab khác
+  useEffect(() => {
+    if (slides.length <= 1 || isPaused || !isVisible) return undefined;
+
+    const timer = window.setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        goNext();
+      }
+    }, AUTO_SLIDE_MS);
+
     return () => window.clearInterval(timer);
-  }, [goNext, isPaused, slides.length]);
+  }, [goNext, isPaused, isVisible, slides.length]);
 
   if (slides.length === 0) return null;
 
   const movie = slides[activeIndex];
+  const nextSlide = slides.length > 1 ? slides[(activeIndex + 1) % slides.length] : null;
   const backdropUrl = getImageUrl(movie.thumb_url || movie.poster_url);
+  const nextBackdropUrl = nextSlide
+    ? getImageUrl(nextSlide.thumb_url || nextSlide.poster_url)
+    : null;
   const score = getMovieScore(movie);
 
   return (
     <section
+      ref={heroSectionRef}
       aria-label="Phim nổi bật hôm nay"
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}
@@ -57,10 +82,23 @@ export default function HeroBanner({ movies }: HeroBannerProps) {
           src={backdropUrl}
           alt={movie.name}
           fill
-          priority
+          priority={activeIndex === 0}
+          loading={activeIndex === 0 ? undefined : 'eager'}
           sizes="100vw"
           className="object-cover object-center transition-opacity duration-700"
         />
+        {canPreloadNext && nextSlide && nextBackdropUrl && (
+          <ImageWithFallback
+            key={`preload-${nextSlide._id}`}
+            src={nextBackdropUrl}
+            alt=""
+            aria-hidden="true"
+            fill
+            loading="eager"
+            sizes="100vw"
+            className="pointer-events-none invisible opacity-0"
+          />
+        )}
         <div className="cinema-grain pointer-events-none absolute inset-0" />
         {/* Lớp chuyển sắc tối từ đáy, cạnh trái và đỉnh */}
         <div className="absolute inset-0 bg-linear-to-t from-[#0A0A0D] via-[#0A0A0D]/35 to-[#0A0A0D]/40" />

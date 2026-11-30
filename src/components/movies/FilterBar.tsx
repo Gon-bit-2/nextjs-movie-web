@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { SlidersHorizontal, X } from 'lucide-react';
 import type { ListFilters, Taxonomy } from '@/types';
@@ -57,22 +57,27 @@ export default function FilterBar({
   extraParams,
 }: FilterBarProps) {
   const router = useRouter();
+  const [isPending, startTransition] = useTransition();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   /**
-   * Cập nhật một phần bộ lọc và điều hướng sang URL mới
+   * Cập nhật một phần bộ lọc và điều hướng không chặn luồng chính qua useTransition
    */
   const applyFilters = (patch: Partial<ListFilters>) => {
     const next: ListFilters = { ...filters, ...patch };
-    router.push(buildFilteredHref(basePath, next, extraParams));
+    startTransition(() => {
+      router.push(buildFilteredHref(basePath, next, extraParams));
+    });
   };
 
   /**
    * Xóa toàn bộ bộ lọc đang áp dụng
    */
   const clearAll = () => {
-    router.push(buildFilteredHref(basePath, {}, extraParams));
     setMobileOpen(false);
+    startTransition(() => {
+      router.push(buildFilteredHref(basePath, {}, extraParams));
+    });
   };
 
   const currentSortValue =
@@ -199,7 +204,11 @@ export default function FilterBar({
   );
 
   return (
-    <div className="sticky top-14 z-30 mb-6 rounded-xl border border-white/10 bg-[#0A0A0D]/90 p-3 backdrop-blur-xl md:top-[68px]">
+    <div
+      className={`sticky top-14 z-30 mb-6 rounded-xl border border-white/10 bg-[#0A0A0D]/90 p-3 backdrop-blur-xl transition-opacity md:top-[68px] ${
+        isPending ? 'opacity-80' : 'opacity-100'
+      }`}
+    >
       {/* Nút mở bộ lọc trên mobile */}
       <div className="flex items-center justify-between lg:hidden">
         <button

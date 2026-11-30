@@ -1,10 +1,15 @@
 'use client';
 
 import { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { Check, FolderPlus, Heart, Plus, Share2 } from 'lucide-react';
 import type { Movie } from '@/types';
-import { usePersonalization } from '@/hooks/usePersonalization';
-import AddToCollectionModal from '@/components/collections/AddToCollectionModal';
+import { useMovieFlags } from '@/hooks/usePersonalization';
+
+const AddToCollectionModal = dynamic(
+  () => import('@/components/collections/AddToCollectionModal'),
+  { ssr: false },
+);
 
 interface MovieActionButtonsProps {
   movie: Movie;
@@ -20,12 +25,9 @@ export default function MovieActionButtons({
   showLabels = false,
   showShare = false,
 }: MovieActionButtonsProps) {
-  const { isSaved, isLiked, toggleSaved, toggleLike } = usePersonalization();
+  const { saved, liked, toggleSaved, toggleLike } = useMovieFlags(movie.slug);
   const [copied, setCopied] = useState(false);
   const [collectionModalOpen, setCollectionModalOpen] = useState(false);
-
-  const saved = isSaved(movie.slug);
-  const liked = isLiked(movie.slug);
 
   /**
    * Chia sẻ hoặc sao chép đường dẫn bộ phim vào clipboard

@@ -6,19 +6,19 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
-import type { User } from '@supabase/supabase-js';
+import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { useRouter } from 'next/navigation';
 import type { UserProfile } from '@/types/supabase';
-import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { isSupabaseConfigured } from '@/lib/supabase/env';
+import {
+  loadBrowserSupabaseClient,
+  shouldBootstrapAuthOnMount,
+} from '@/lib/supabase/lazy-client';
 import { signOutAction } from '@/app/actions/auth';
 import { resetAllLocalPersonalization } from '@/lib/storage/movie-personalization';
-import {
-  flushSyncQueueNow,
-  startSyncEngineForUser,
-  stopSyncEngine,
-} from '@/lib/sync/engine';
 
 export interface AuthContextValue {
   user: User | null;
@@ -71,117 +71,171 @@ function resolveAvatarUrl(user: User | null, profile: UserProfile | null): strin
  */
 export function AuthProvider({ initialUser = null, children }: AuthProviderProps) {
   const router = useRouter();
-  const supabase = useMemo(() => createBrowserSupabaseClient(), []);
+  const isConfigured = isSupabaseConfigured();
   const [user, setUser] = useState<User | null>(initialUser);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(() => Boolean(supabase) && !initialUser);
+  const [isLoading, setIsLoading] = useState<boolean>(() =>
+    Boolean(isConfigured && !initialUser && shouldBootstrapAuthOnMount()),
+  );
+  const authUnsubRef = useRef<(() => void) | null>(null);
 
   /**
    * Nạp hồ sơ người dùng từ bảng public.profiles (tự bỏ qua êm nếu chưa chạy SQL migration)
    */
-  const loadUserProfile = useCallback(
-    async (targetUser: User) => {
-      if (!supabase) return;
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', targetUser.id)
-        .maybeSingle();
+  const loadUserProfile = useCallback(async (supabase: SupabaseClient, targetUser: User) => {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', targetUser.id)
+      .maybeSingle();
 
-      if (!error && data) {
-        setProfile(data as UserProfile);
-      } else if (!error && !data) {
-        // Tự khởi tạo dòng profile nếu tài khoản tạo trước thời điểm cài trigger
-        const fallbackName = resolveDisplayName(targetUser, null);
-        const fallbackAvatar = resolveAvatarUrl(targetUser, null);
-        const { data: inserted } = await supabase
-          .from('profiles')
-          .upsert(
-            {
-              id: targetUser.id,
-              display_name: fallbackName,
-              avatar_url: fallbackAvatar,
-            },
-            { onConflict: 'id' },
-          )
-          .select('*')
-          .maybeSingle();
-        if (inserted) {
-          setProfile(inserted as UserProfile);
-        }
+    if (!error && data) {
+      setProfile(data as UserProfile);
+    } else if (!error && !data) {
+      // Tự khởi tạo dòng profile nếu tài khoản tạo trước thời điểm cài trigger
+      const fallbackName = resolveDisplayName(targetUser, null);
+      const fallbackAvatar = resolveAvatarUrl(targetUser, null);
+      const { data: inserted } = await supabase
+        .from('profiles')
+        .upsert(
+          {
+            id: targetUser.id,
+            display_name: fallbackName,
+            avatar_url: fallbackAvatar,
+          },
+          { onConflict: 'id' },
+        )
+        .select('*')
+        .maybeSingle();
+      if (inserted) {
+        setProfile(inserted as UserProfile);
       }
+    }
+  }, []);
+
+  /**
+   * Gắn bộ lắng nghe thay đổi phiên của Supabase đúng 1 lần khi gói SDK đã được nạp động
+   */
+  const ensureAuthSubscription = useCallback(
+    (supabase: SupabaseClient) => {
+      if (authUnsubRef.current) return;
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange((event, session) => {
+        const nextUser = session?.user ?? null;
+        setUser(nextUser);
+
+        if (nextUser) {
+          void import('@/lib/sync/engine').then((m) => m.startSyncEngineForUser(nextUser.id));
+          void loadUserProfile(supabase, nextUser);
+        } else if (event === 'SIGNED_OUT') {
+          void import('@/lib/sync/engine').then((m) => m.stopSyncEngine({ clearQueue: true }));
+          resetAllLocalPersonalization();
+          setProfile(null);
+        }
+      });
+
+      authUnsubRef.current = () => {
+        subscription.unsubscribe();
+      };
     },
-    [supabase],
+    [loadUserProfile],
   );
 
   /**
    * Làm mới trạng thái xác thực và hồ sơ sau khi đăng nhập hoặc cập nhật tài khoản
    */
   const refreshAuth = useCallback(async () => {
-    if (!supabase) return;
+    if (!isConfigured) return;
     setIsLoading(true);
     try {
+      const supabase = await loadBrowserSupabaseClient();
+      if (!supabase) return;
+      ensureAuthSubscription(supabase);
+
       const {
         data: { user: latestUser },
       } = await supabase.auth.getUser();
       setUser(latestUser);
+
+      const syncEngine = await import('@/lib/sync/engine');
       if (latestUser) {
-        await loadUserProfile(latestUser);
-        startSyncEngineForUser(latestUser.id);
+        await loadUserProfile(supabase, latestUser);
+        syncEngine.startSyncEngineForUser(latestUser.id);
       } else {
         setProfile(null);
-        stopSyncEngine({ clearQueue: false });
+        syncEngine.stopSyncEngine({ clearQueue: false });
       }
     } finally {
       setIsLoading(false);
     }
-  }, [loadUserProfile, supabase]);
+  }, [ensureAuthSubscription, isConfigured, loadUserProfile]);
 
   /**
    * Cập nhật lạc quan hồ sơ trên client ngay sau khi lưu thành công
    */
-  const updateLocalProfile = useCallback((partial: Partial<UserProfile>) => {
-    setProfile((prev) =>
-      prev
-        ? { ...prev, ...partial }
-        : {
-            id: user?.id || '',
-            display_name: partial.display_name || '',
-            avatar_url: partial.avatar_url ?? null,
-            favorite_genres: partial.favorite_genres || [],
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          },
-    );
-  }, [user?.id]);
+  const updateLocalProfile = useCallback(
+    (partial: Partial<UserProfile>) => {
+      setProfile((prev) =>
+        prev
+          ? { ...prev, ...partial }
+          : {
+              id: user?.id || '',
+              display_name: partial.display_name || '',
+              avatar_url: partial.avatar_url ?? null,
+              favorite_genres: partial.favorite_genres || [],
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            },
+      );
+    },
+    [user?.id],
+  );
 
   /**
    * Đăng xuất an toàn: đẩy nốt hàng đợi lên đám mây, xóa dữ liệu cá nhân trên máy và xóa cookie phiên
    */
   const signOut = useCallback(async () => {
-    await flushSyncQueueNow();
-    stopSyncEngine({ clearQueue: true });
+    const syncEngine = await import('@/lib/sync/engine');
+    await syncEngine.flushSyncQueueNow();
+    syncEngine.stopSyncEngine({ clearQueue: true });
     resetAllLocalPersonalization();
     setUser(null);
     setProfile(null);
 
+    const supabase = await loadBrowserSupabaseClient();
     if (supabase) {
       await supabase.auth.signOut();
     }
     await signOutAction();
     router.refresh();
-  }, [router, supabase]);
+  }, [router]);
 
-  // Khởi tạo phiên đăng nhập trên trình duyệt mà không phá bộ nhớ đệm ISR của RootLayout
+  // Khởi tạo phiên thông minh: khách không có cookie sb-* bỏ qua hoàn toàn việc tải gói SDK 277KB
   useEffect(() => {
-    if (!supabase) return;
+    if (!isConfigured) return undefined;
+    if (!initialUser && !shouldBootstrapAuthOnMount()) {
+      return undefined;
+    }
 
     let cancelled = false;
 
     const bootstrap = async () => {
+      const [supabase, syncEngine] = await Promise.all([
+        loadBrowserSupabaseClient(),
+        import('@/lib/sync/engine'),
+      ]);
+
+      if (cancelled || !supabase) {
+        if (!cancelled) setIsLoading(false);
+        return;
+      }
+
+      ensureAuthSubscription(supabase);
+
       if (initialUser) {
-        startSyncEngineForUser(initialUser.id);
-        await loadUserProfile(initialUser);
+        syncEngine.startSyncEngineForUser(initialUser.id);
+        await loadUserProfile(supabase, initialUser);
         if (!cancelled) setIsLoading(false);
         return;
       }
@@ -193,49 +247,51 @@ export function AuthProvider({ initialUser = null, children }: AuthProviderProps
       if (cancelled) return;
       setUser(verifiedUser);
       if (verifiedUser) {
-        startSyncEngineForUser(verifiedUser.id);
-        await loadUserProfile(verifiedUser);
+        syncEngine.startSyncEngineForUser(verifiedUser.id);
+        await loadUserProfile(supabase, verifiedUser);
       }
       if (!cancelled) setIsLoading(false);
     };
 
-    void bootstrap();
+    // Nhường luồng chính hoàn tất First Paint / Hydration trước khi nạp SDK xác thực
+    const idleApi = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    let idleHandle: number | null = null;
+    let timerHandle: number | null = null;
+
+    if (typeof idleApi.requestIdleCallback === 'function') {
+      idleHandle = idleApi.requestIdleCallback(() => void bootstrap(), { timeout: 1000 });
+    } else {
+      timerHandle = window.setTimeout(() => void bootstrap(), 32);
+    }
 
     return () => {
       cancelled = true;
+      if (idleHandle !== null && typeof idleApi.cancelIdleCallback === 'function') {
+        idleApi.cancelIdleCallback(idleHandle);
+      }
+      if (timerHandle !== null) {
+        window.clearTimeout(timerHandle);
+      }
     };
-  }, [initialUser, loadUserProfile, supabase]);
+  }, [ensureAuthSubscription, initialUser, isConfigured, loadUserProfile]);
 
   useEffect(() => {
-    if (!supabase) return;
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      const nextUser = session?.user ?? null;
-      setUser(nextUser);
-
-      if (nextUser) {
-        startSyncEngineForUser(nextUser.id);
-        void loadUserProfile(nextUser);
-      } else if (event === 'SIGNED_OUT') {
-        stopSyncEngine({ clearQueue: true });
-        resetAllLocalPersonalization();
-        setProfile(null);
-      }
-    });
-
     return () => {
-      subscription.unsubscribe();
+      authUnsubRef.current?.();
+      authUnsubRef.current = null;
     };
-  }, [loadUserProfile, supabase]);
+  }, []);
 
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
       profile,
       isLoading,
-      isConfigured: Boolean(supabase),
+      isConfigured,
       displayName: resolveDisplayName(user, profile),
       avatarUrl: resolveAvatarUrl(user, profile),
       favoriteGenres: profile?.favorite_genres || [],
@@ -243,7 +299,7 @@ export function AuthProvider({ initialUser = null, children }: AuthProviderProps
       updateLocalProfile,
       signOut,
     }),
-    [isLoading, profile, refreshAuth, signOut, supabase, updateLocalProfile, user],
+    [isConfigured, isLoading, profile, refreshAuth, signOut, updateLocalProfile, user],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

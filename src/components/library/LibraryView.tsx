@@ -25,11 +25,10 @@ import {
 import type { Movie, MovieInteraction, MovieProgress, SavedMovie } from '@/types';
 import { checkSavedMoviesNewEpisodesAction } from '@/app/actions/movie';
 import { getImageUrl } from '@/lib/services/movie';
-import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { loadBrowserSupabaseClient } from '@/lib/supabase/lazy-client';
 import { applyBackup, exportBackup, parseBackup } from '@/lib/storage/backup';
 import { mergeWatchProgressList } from '@/lib/storage/merge';
 import { syncWithCloudNow, useSyncStatus } from '@/lib/sync/engine';
-import { fetchUnlimitedCloudWatchHistory } from '@/lib/sync/remote';
 import { useAuth } from '@/hooks/useAuth';
 import { usePersonalization } from '@/hooks/usePersonalization';
 import ImageWithFallback from '@/components/common/ImageWithFallback';
@@ -141,9 +140,12 @@ export default function LibraryView() {
     let cancelled = false;
 
     const loadCloud = async () => {
-      const supabase = createBrowserSupabaseClient();
+      const [supabase, remote] = await Promise.all([
+        loadBrowserSupabaseClient(),
+        import('@/lib/sync/remote'),
+      ]);
       if (!supabase) return;
-      const full = await fetchUnlimitedCloudWatchHistory(supabase, user.id);
+      const full = await remote.fetchUnlimitedCloudWatchHistory(supabase, user.id);
       if (!cancelled) {
         setCloudHistory(full);
       }
@@ -155,27 +157,69 @@ export default function LibraryView() {
     };
   }, [syncStatus.lastSyncedAt, user]);
 
-  // Kiểm tra tập mới cho các bộ phim đang theo dõi trong Danh sách đã lưu
+  const savedCandidatesSignature = useMemo(
+    () =>
+      myList
+        .slice(0, 12)
+        .map((m) => `${m.slug}:${m.lastKnownEpisode ?? m.episode_current ?? ''}`)
+        .join('|'),
+    [myList],
+  );
+
+  // Kiểm tra tập mới có bộ nhớ đệm phiên 15 phút & nhường luồng chính lúc khởi tạo trang /cua-toi
   useEffect(() => {
-    if (myList.length === 0) return undefined;
+    if (!savedCandidatesSignature) return undefined;
     let cancelled = false;
+    const cacheKey = 'movie-app:ep-updates-cache:v1';
+    const ttlMs = 15 * 60 * 1000;
 
     const checkUpdates = async () => {
-      const payload = myList.slice(0, 12).map((m) => ({
-        slug: m.slug,
-        knownEpisode: m.lastKnownEpisode ?? m.episode_current,
-      }));
+      try {
+        const cachedRaw = window.sessionStorage.getItem(cacheKey);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw) as {
+            sig: string;
+            ts: number;
+            updates: Record<string, string>;
+          };
+          if (cached.sig === savedCandidatesSignature && Date.now() - cached.ts < ttlMs) {
+            if (!cancelled) {
+              setNewEpisodeMap(cached.updates);
+            }
+            return;
+          }
+        }
+      } catch {
+        // Bỏ qua nếu sessionStorage bị hạn chế
+      }
+
+      const payload = savedCandidatesSignature.split('|').map((entry) => {
+        const [slug, ...rest] = entry.split(':');
+        return { slug, knownEpisode: rest.join(':') || undefined };
+      });
       const updates = await checkSavedMoviesNewEpisodesAction(payload);
       if (!cancelled) {
         setNewEpisodeMap(updates);
+        try {
+          window.sessionStorage.setItem(
+            cacheKey,
+            JSON.stringify({ sig: savedCandidatesSignature, ts: Date.now(), updates }),
+          );
+        } catch {
+          // Bỏ qua lỗi quota sessionStorage
+        }
       }
     };
 
-    void checkUpdates();
+    const timer = window.setTimeout(() => {
+      void checkUpdates();
+    }, 120);
+
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [myList]);
+  }, [savedCandidatesSignature]);
 
   // Hợp nhất lịch sử cục bộ và lịch sử không giới hạn từ đám mây
   const combinedWatchProgress = useMemo(

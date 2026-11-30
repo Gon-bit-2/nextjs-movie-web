@@ -58,15 +58,15 @@ export default function MovieCard({
         {/* Lớp phủ mờ đáy ảnh để chữ tập luôn dễ đọc */}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-linear-to-t from-[#0A0A0D]/95 via-[#0A0A0D]/40 to-transparent" />
 
-        {/* Nhãn chất lượng & ngôn ngữ ở góc trên */}
+        {/* Nhãn chất lượng & ngôn ngữ ở góc trên (tối ưu GPU: giảm chồng lớp backdrop-blur trên thiết bị di động) */}
         <div className="pointer-events-none absolute top-2 right-2 left-2 flex items-start justify-between gap-1">
           {movie.quality && (
-            <span className="rounded bg-[#0A0A0D]/80 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white backdrop-blur-md">
+            <span className="rounded bg-[#0A0A0D]/88 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white md:bg-[#0A0A0D]/80 md:backdrop-blur-sm">
               {movie.quality}
             </span>
           )}
           {langLabel && (
-            <span className="ml-auto rounded border border-white/15 bg-[#0A0A0D]/75 px-1.5 py-0.5 text-[10px] font-semibold text-[#F2F2F5] backdrop-blur-md">
+            <span className="ml-auto rounded border border-white/15 bg-[#0A0A0D]/85 px-1.5 py-0.5 text-[10px] font-semibold text-[#F2F2F5] md:bg-[#0A0A0D]/75 md:backdrop-blur-sm">
               {langLabel}
             </span>
           )}
@@ -82,7 +82,7 @@ export default function MovieCard({
         {/* Nhãn tập hiện tại ở đáy ảnh */}
         {movie.episode_current && (
           <div className="pointer-events-none absolute right-2 bottom-2 left-2 flex items-center justify-between gap-2">
-            <span className="truncate rounded bg-black/75 px-2 py-0.5 text-[11px] font-semibold text-[#F2F2F5] backdrop-blur-sm">
+            <span className="truncate rounded bg-black/82 px-2 py-0.5 text-[11px] font-semibold text-[#F2F2F5]">
               {movie.episode_current}
             </span>
           </div>
