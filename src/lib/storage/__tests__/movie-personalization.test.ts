@@ -6,7 +6,10 @@ import {
   getEpisodeProgress,
   getLikes,
   getMyList,
+  getPlayerPreferences,
+  getRecentSearches,
   getWatchProgress,
+  savePlayerPreferences,
   saveWatchProgress,
   toggleMovieLike,
   toggleSavedMovie,
@@ -100,5 +103,17 @@ describe('movie-personalization.ts — quản lý tiến độ và thư viện c
     expect(getWatchProgress()).toHaveLength(0);
     expect(getMyList()).toHaveLength(1);
     expect(getLikes()).toHaveLength(1);
+  });
+
+  it('giữ nguyên tham chiếu snapshot khi localStorage rỗng để tương thích useSyncExternalStore', () => {
+    expect(getPlayerPreferences()).toBe(getPlayerPreferences());
+    expect(getWatchProgress()).toBe(getWatchProgress());
+    expect(getMyList()).toBe(getMyList());
+    expect(getLikes()).toBe(getLikes());
+    expect(getRecentSearches()).toBe(getRecentSearches());
+
+    const updated = savePlayerPreferences({ autoNext: false });
+    expect(updated.autoNext).toBe(false);
+    expect(getPlayerPreferences()).toBe(getPlayerPreferences());
   });
 });

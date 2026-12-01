@@ -104,6 +104,12 @@ export function resetAllLocalPersonalization(): void {
 }
 
 // Bộ chỉ mục O(1) trong RAM tự đồng bộ theo tham chiếu mảng gốc từ memoryCache của client.ts
+const EMPTY_PROGRESS_LIST: MovieProgress[] = [];
+const EMPTY_MY_LIST: SavedMovie[] = [];
+const EMPTY_LIKES_LIST: MovieInteraction[] = [];
+const EMPTY_RECENT_SEARCHES: string[] = [];
+const EMPTY_PARTIAL_PREFS: Partial<PlayerPreferences> = {};
+
 let lastProgressRawRef: MovieProgress[] | null = null;
 let cachedSortedProgress: MovieProgress[] = [];
 let cachedLatestProgressBySlug = new Map<string, MovieProgress>();
@@ -124,7 +130,7 @@ let cachedResolvedPrefs: PlayerPreferences = DEFAULT_PLAYER_PREFS;
  * Đảm bảo chỉ mục tiến độ xem trong RAM luôn khớp với mảng hiện hành (O(1) khi không có ghi mới)
  */
 function ensureProgressIndex(): void {
-  const raw = readStorageValue<MovieProgress[]>(WATCH_PROGRESS_KEY, []);
+  const raw = readStorageValue<MovieProgress[]>(WATCH_PROGRESS_KEY, EMPTY_PROGRESS_LIST);
   if (raw === lastProgressRawRef) return;
 
   lastProgressRawRef = raw;
@@ -144,7 +150,7 @@ function ensureProgressIndex(): void {
  * Đảm bảo chỉ mục Set O(1) cho Danh sách của tôi luôn đồng bộ
  */
 function ensureMyListIndex(): void {
-  const raw = readStorageValue<SavedMovie[]>(MY_LIST_KEY, []);
+  const raw = readStorageValue<SavedMovie[]>(MY_LIST_KEY, EMPTY_MY_LIST);
   if (raw === lastMyListRawRef) return;
 
   lastMyListRawRef = raw;
@@ -156,7 +162,7 @@ function ensureMyListIndex(): void {
  * Đảm bảo chỉ mục Set O(1) cho danh sách Yêu thích luôn đồng bộ
  */
 function ensureLikesIndex(): void {
-  const raw = readStorageValue<MovieInteraction[]>(LIKES_KEY, []);
+  const raw = readStorageValue<MovieInteraction[]>(LIKES_KEY, EMPTY_LIKES_LIST);
   if (raw === lastLikesRawRef) return;
 
   lastLikesRawRef = raw;
@@ -308,7 +314,7 @@ export function clearEpisodeProgress(slug: string, episodeIndex: number): void {
  * Đọc tùy chọn trình phát (tự chuyển tập, tắt đèn, ngôn ngữ server ưa thích) từ bộ đệm O(1)
  */
 export function getPlayerPreferences(): PlayerPreferences {
-  const raw = readStorageValue<Partial<PlayerPreferences>>(PLAYER_PREFS_KEY, {});
+  const raw = readStorageValue<Partial<PlayerPreferences>>(PLAYER_PREFS_KEY, EMPTY_PARTIAL_PREFS);
   if (raw !== lastPrefsRawRef) {
     lastPrefsRawRef = raw;
     cachedResolvedPrefs = {
@@ -476,7 +482,7 @@ export function toggleMovieLike(movieOrSlug: Movie | string): boolean {
  * Lấy danh sách từ khóa tìm kiếm gần đây
  */
 export function getRecentSearches(): string[] {
-  return readStorageValue<string[]>(RECENT_SEARCHES_KEY, []);
+  return readStorageValue<string[]>(RECENT_SEARCHES_KEY, EMPTY_RECENT_SEARCHES);
 }
 
 /**

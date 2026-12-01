@@ -74,9 +74,8 @@ export function AuthProvider({ initialUser = null, children }: AuthProviderProps
   const isConfigured = isSupabaseConfigured();
   const [user, setUser] = useState<User | null>(initialUser);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(() =>
-    Boolean(isConfigured && !initialUser && shouldBootstrapAuthOnMount()),
-  );
+  // Khởi tạo isLoading = false đồng nhất giữa Server và Client để tránh lỗi Hydration #418
+  const [isLoading, setIsLoading] = useState<boolean>(false);
   const authUnsubRef = useRef<(() => void) | null>(null);
 
   /**
@@ -221,36 +220,40 @@ export function AuthProvider({ initialUser = null, children }: AuthProviderProps
     let cancelled = false;
 
     const bootstrap = async () => {
-      const [supabase, syncEngine] = await Promise.all([
-        loadBrowserSupabaseClient(),
-        import('@/lib/sync/engine'),
-      ]);
+      if (!initialUser) {
+        setIsLoading(true);
+      }
+      try {
+        const [supabase, syncEngine] = await Promise.all([
+          loadBrowserSupabaseClient(),
+          import('@/lib/sync/engine'),
+        ]);
 
-      if (cancelled || !supabase) {
+        if (cancelled || !supabase) {
+          return;
+        }
+
+        ensureAuthSubscription(supabase);
+
+        if (initialUser) {
+          syncEngine.startSyncEngineForUser(initialUser.id);
+          await loadUserProfile(supabase, initialUser);
+          return;
+        }
+
+        const {
+          data: { user: verifiedUser },
+        } = await supabase.auth.getUser();
+
+        if (cancelled) return;
+        setUser(verifiedUser);
+        if (verifiedUser) {
+          syncEngine.startSyncEngineForUser(verifiedUser.id);
+          await loadUserProfile(supabase, verifiedUser);
+        }
+      } finally {
         if (!cancelled) setIsLoading(false);
-        return;
       }
-
-      ensureAuthSubscription(supabase);
-
-      if (initialUser) {
-        syncEngine.startSyncEngineForUser(initialUser.id);
-        await loadUserProfile(supabase, initialUser);
-        if (!cancelled) setIsLoading(false);
-        return;
-      }
-
-      const {
-        data: { user: verifiedUser },
-      } = await supabase.auth.getUser();
-
-      if (cancelled) return;
-      setUser(verifiedUser);
-      if (verifiedUser) {
-        syncEngine.startSyncEngineForUser(verifiedUser.id);
-        await loadUserProfile(supabase, verifiedUser);
-      }
-      if (!cancelled) setIsLoading(false);
     };
 
     // Nhường luồng chính hoàn tất First Paint / Hydration trước khi nạp SDK xác thực
