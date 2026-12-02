@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FastForward, X } from 'lucide-react';
 
 interface NextEpisodeOverlayProps {
@@ -20,21 +20,28 @@ export default function NextEpisodeOverlay({
   onCancel,
 }: NextEpisodeOverlayProps) {
   const [secondsLeft, setSecondsLeft] = useState(initialSeconds);
+  const onPlayNextRef = useRef(onPlayNext);
+  const hasTriggeredRef = useRef(false);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(timer);
-          onPlayNext();
-          return 0;
-        }
-        return prev - 1;
-      });
+    onPlayNextRef.current = onPlayNext;
+  }, [onPlayNext]);
+
+  useEffect(() => {
+    if (secondsLeft <= 0) {
+      if (!hasTriggeredRef.current) {
+        hasTriggeredRef.current = true;
+        onPlayNextRef.current();
+      }
+      return undefined;
+    }
+
+    const timer = window.setTimeout(() => {
+      setSecondsLeft((prev) => Math.max(0, prev - 1));
     }, 1000);
 
-    return () => window.clearInterval(timer);
-  }, [onPlayNext]);
+    return () => window.clearTimeout(timer);
+  }, [secondsLeft]);
 
   return (
     <div className="absolute right-4 bottom-16 z-30 w-[280px] max-w-[calc(100%-2rem)] rounded-xl border border-white/15 bg-[#0A0A0D]/90 p-4 text-[#F2F2F5] shadow-2xl backdrop-blur-lg">

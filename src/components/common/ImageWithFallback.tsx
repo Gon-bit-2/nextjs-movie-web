@@ -8,20 +8,23 @@ const fallbackSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height
   <text x="50%" y="50%" font-family="sans-serif" font-size="10" fill="#52525b" text-anchor="middle" dominant-baseline="middle">No Image</text>
 </svg>`;
 
-// Đã xoá bỏ server/client branch typeof window để tránh lỗi hydration Next.js
-// Tham khảo: https://nextjs.org/docs/messages/react-hydration-error
 const fallbackDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(fallbackSvg)}`;
 
 interface ImageWithFallbackProps extends ImageProps {
   fallbackSrc?: string;
 }
 
+/**
+ * Thành phần hiển thị ảnh an toàn có ảnh thế chỗ SVG nhẹ khi lỗi mạng:
+ * Luôn giải mã bất đồng bộ (decoding="async") ngoài luồng chính để không gây khựng cuộn trang
+ */
 export default function ImageWithFallback({
   src,
   fallbackSrc = fallbackDataUrl,
   alt,
   priority,
   decoding,
+  fetchPriority,
   ...rest
 }: ImageWithFallbackProps) {
   const [errorInfo, setErrorInfo] = useState({ error: false, failedSrc: '' });
@@ -33,7 +36,8 @@ export default function ImageWithFallback({
     <Image
       {...rest}
       priority={priority}
-      decoding={decoding ?? (priority ? 'sync' : 'async')}
+      fetchPriority={fetchPriority ?? (priority ? 'high' : undefined)}
+      decoding={decoding ?? 'async'}
       src={hasError ? fallbackSrc : imageSrc}
       alt={alt}
       onError={() => {

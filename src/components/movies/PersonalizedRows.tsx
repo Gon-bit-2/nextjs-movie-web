@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Play, Sparkles, X } from 'lucide-react';
-import { getPersonalizedGenreMoviesAction } from '@/app/actions/movie';
 import MovieCard from '@/components/common/MovieCard';
 import ImageWithFallback from '@/components/common/ImageWithFallback';
 import HorizontalRail from '@/components/common/HorizontalRail';
@@ -27,9 +26,7 @@ function savedToMovie(movie: SavedMovie): Movie {
     quality: movie.quality,
     lang: movie.lang,
     episode_current: movie.episode_current,
-    imdb: movie.imdbScore
-      ? { id: '', vote_average: movie.imdbScore, vote_count: 0 }
-      : undefined,
+    imdb: movie.imdbScore ? { id: '', vote_average: movie.imdbScore, vote_count: 0 } : undefined,
   };
 }
 
@@ -88,7 +85,12 @@ export function ContinueWatchingRow() {
               key={`${progress.slug}-${progress.episodeIndex}`}
               className="group relative w-[270px] shrink-0 snap-start overflow-hidden rounded-[10px] border border-white/10 bg-[#14141A] transition hover:border-white/25 sm:w-[300px]"
             >
-              <Link href={watchHref} className="block">
+              <Link
+                href={watchHref}
+                prefetch={false}
+                data-prefetch="intent"
+                className="block"
+              >
                 <div className="relative aspect-video bg-[#0A0A0D]">
                   <ImageWithFallback
                     src={getImageUrl(progress.thumb_url || progress.poster_url)}
@@ -144,7 +146,10 @@ export function MyListSection() {
   if (myList.length === 0) return null;
 
   return (
-    <section id="cua-toi" className="mx-auto w-full max-w-[1600px] scroll-mt-24 px-4 md:px-8 xl:px-12">
+    <section
+      id="cua-toi"
+      className="cv-row mx-auto w-full max-w-[1600px] scroll-mt-24 px-4 md:px-8 xl:px-12"
+    >
       <div className="mb-4 flex items-center justify-between">
         <h2 className="font-display text-xl font-bold tracking-wide text-[#F2F2F5] uppercase md:text-2xl">
           Danh sách của tôi
@@ -161,65 +166,74 @@ export function MyListSection() {
 }
 
 const FOR_YOU_CACHE_TTL_MS = 15 * 60 * 1000;
-const forYouMemoryCache = new Map<string, { ts: number; items: Movie[] }>();
+const forYouGenreCache = new Map<string, { ts: number; items: Movie[] }>();
 
 /**
- * Kệ phim Gợi ý riêng theo Gu thể loại yêu thích của thành viên đang đăng nhập
+ * Kệ phim Gợi ý riêng theo Gu thể loại yêu thích của thành viên đang đăng nhập:
+ * Tải qua GET /api/movies/list?type=recommendations (dùng chung CDN Cache theo cặp thể loại) và lọc loại trừ O(1) trên client
  */
 export function ForYouRow() {
   const { user, displayName, favoriteGenres } = useAuth();
   const { watchProgress, myList } = usePersonalization();
-  const [recommended, setRecommended] = useState<Movie[]>([]);
+  const [rawGenreMovies, setRawGenreMovies] = useState<Movie[]>([]);
 
-  const effectiveGenres = useMemo(() => {
-    if (favoriteGenres.length > 0) return favoriteGenres;
-    const metaGenres = user?.user_metadata?.favorite_genres;
-    return Array.isArray(metaGenres) ? (metaGenres as string[]) : [];
+  const genreSignature = useMemo(() => {
+    if (!user) return '';
+    const effective =
+      favoriteGenres.length > 0
+        ? favoriteGenres
+        : Array.isArray(user.user_metadata?.favorite_genres)
+          ? (user.user_metadata.favorite_genres as string[])
+          : [];
+    return effective.filter(Boolean).slice(0, 2).join(',');
   }, [favoriteGenres, user]);
 
-  const excludeKey = useMemo(
-    () =>
-      [...watchProgress.map((p) => p.slug), ...myList.map((m) => m.slug)]
-        .slice(0, 20)
-        .join(','),
-    [myList, watchProgress],
-  );
-
-  const cacheSignature = useMemo(
-    () => (user && effectiveGenres.length > 0 ? `${effectiveGenres.slice(0, 2).join(',')}::${excludeKey}` : ''),
-    [effectiveGenres, excludeKey, user],
-  );
-
-  const cachedItems = cacheSignature ? (forYouMemoryCache.get(cacheSignature)?.items ?? null) : null;
+  const cachedPool = genreSignature
+    ? (forYouGenreCache.get(genreSignature)?.items ?? null)
+    : null;
 
   useEffect(() => {
-    if (!cacheSignature) return undefined;
+    if (!genreSignature) return undefined;
 
-    const existing = forYouMemoryCache.get(cacheSignature);
+    const existing = forYouGenreCache.get(genreSignature);
     if (existing && Date.now() - existing.ts < FOR_YOU_CACHE_TTL_MS) {
       return undefined;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
 
     const load = async () => {
-      const excludeList = excludeKey ? excludeKey.split(',') : [];
-      const items = await getPersonalizedGenreMoviesAction(effectiveGenres, excludeList);
-      if (!cancelled) {
-        forYouMemoryCache.set(cacheSignature, { ts: Date.now(), items });
-        setRecommended(items);
+      try {
+        const res = await fetch(
+          `/api/movies/list?type=recommendations&genres=${encodeURIComponent(genreSignature)}`,
+          { signal: controller.signal },
+        );
+        if (!res.ok) return;
+        const payload = (await res.json()) as { items?: Movie[] };
+        const items = Array.isArray(payload.items) ? payload.items : [];
+        forYouGenreCache.set(genreSignature, { ts: Date.now(), items });
+        setRawGenreMovies(items);
+      } catch {
+        // Bỏ qua khi hủy chuyển trang hoặc mất mạng tạm thời
       }
     };
 
     void load();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [cacheSignature, effectiveGenres, excludeKey]);
+  }, [genreSignature]);
 
-  const displayedRecommended = cachedItems ?? recommended;
+  const displayedRecommended = useMemo(() => {
+    const pool = cachedPool ?? rawGenreMovies;
+    if (pool.length === 0) return [];
+    const excluded = new Set<string>();
+    for (const p of watchProgress) excluded.add(p.slug);
+    for (const m of myList) excluded.add(m.slug);
+    return pool.filter((movie) => !excluded.has(movie.slug)).slice(0, 14);
+  }, [cachedPool, myList, rawGenreMovies, watchProgress]);
 
-  if (!user || effectiveGenres.length === 0 || displayedRecommended.length === 0) {
+  if (!user || !genreSignature || displayedRecommended.length === 0) {
     return null;
   }
 

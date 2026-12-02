@@ -1,14 +1,38 @@
-import { Suspense } from 'react';
+import { cache, Suspense } from 'react';
 import { preconnect } from 'react-dom';
+import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
-import { getMovieDetail, getMoviesByGenre } from '@/lib/services/movie';
+import {
+  getHomeMovies,
+  getMovieDetail,
+  getMoviesByCountry,
+  getMoviesByGenre,
+} from '@/lib/services/movie';
+import { selectWatchRecommendations } from '@/lib/services/ranking';
 import MovieCard from '@/components/common/MovieCard';
 import WatchExperience from '@/components/player/WatchExperience';
+import WatchSimilarSidebar, {
+  WatchSimilarSidebarSkeleton,
+} from '@/components/player/WatchSimilarSidebar';
+
+// Lưu đệm tĩnh cấp Full Route 30 phút cho trang xem phim (đọc ?tap=&server=&t= ở phía Client để không bị ép Dynamic SSR)
+export const revalidate = 1800;
 
 interface WatchPageProps {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}
+
+/**
+ * Dựng sẵn (SSG) trang xem phim cho các tác phẩm nổi bật nhất trên trang chủ ngay lúc build
+ */
+export async function generateStaticParams() {
+  try {
+    const home = await getHomeMovies();
+    return (home?.items ?? []).slice(0, 12).map((movie) => ({ slug: movie.slug }));
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -24,12 +48,67 @@ function extractStreamOriginServer(url?: string): string | null {
 }
 
 /**
- * Khung chờ cho phần phim đề xuất bên dưới trình phát
+ * Tải song song và phân tách dữ liệu gợi ý cho trang xem phim (ghi nhớ bằng React.cache theo slug nguyên thủy):
+ * - similarMovies: 5 bộ phim tương tự cùng thể loại cho cột phải
+ * - relatedMovies: tối đa 12 bộ phim có liên quan (không trùng 5 phim cột phải) cho phần bên dưới
+ */
+const getWatchSuggestions = cache(async (slug: string) => {
+  const detail = await getMovieDetail(slug);
+  const movie = detail?.movie;
+
+  if (!movie) {
+    return {
+      similarMovies: [],
+      relatedMovies: [],
+      genreLabels: [] as string[],
+      primaryGenreSlug: undefined as string | undefined,
+    };
+  }
+
+  const primaryGenres = (movie.category || []).slice(0, 2);
+  const primaryCountrySlug = movie.country?.[0]?.slug;
+
+  const [genre1Res, genre2Res, countryRes] = await Promise.all([
+    primaryGenres[0]
+      ? getMoviesByGenre(primaryGenres[0].slug, 1, { limit: 20 })
+      : getHomeMovies(),
+    primaryGenres[1]
+      ? getMoviesByGenre(primaryGenres[1].slug, 1, { limit: 16 })
+      : Promise.resolve(null),
+    primaryCountrySlug
+      ? getMoviesByCountry(primaryCountrySlug, 1, { limit: 16 })
+      : Promise.resolve(null),
+  ]);
+
+  const genreMovies = [
+    ...(genre1Res?.items || []),
+    ...(genre2Res?.items || []),
+  ];
+  const extraRelatedMovies = countryRes?.items || [];
+
+  const { similarMovies, relatedMovies } = selectWatchRecommendations({
+    currentMovie: movie,
+    genreMovies,
+    extraRelatedMovies,
+    similarLimit: 5,
+    relatedLimit: 12,
+  });
+
+  return {
+    similarMovies,
+    relatedMovies,
+    genreLabels: primaryGenres.map((g) => g.name),
+    primaryGenreSlug: primaryGenres[0]?.slug,
+  };
+});
+
+/**
+ * Khung chờ cho phần danh sách phim có liên quan bên dưới trình phát
  */
 function WatchRelatedSkeleton() {
   return (
-    <section className="mt-10 px-3 sm:px-0" aria-hidden="true">
-      <div className="mb-4 h-7 w-44 animate-pulse rounded bg-[#1E1E26]" />
+    <section className="px-3 sm:px-0" aria-hidden="true">
+      <div className="mb-4 h-7 w-48 animate-pulse rounded bg-[#1E1E26]" />
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
         {Array.from({ length: 6 }).map((_, idx) => (
           <div key={idx} className="aspect-[2/3] animate-pulse rounded-[10px] bg-[#14141A]" />
@@ -40,28 +119,39 @@ function WatchRelatedSkeleton() {
 }
 
 /**
- * Server Component tải danh sách phim gợi ý bất đồng bộ, không chặn tốc độ khởi chạy của trình phát video
+ * Server Component tải danh sách 5 bộ phim tương tự cùng thể loại cho cột bên phải mà không chặn trình phát
  */
-async function WatchRelatedSection({
-  genreSlug,
-  currentSlug,
-}: {
-  genreSlug?: string;
-  currentSlug: string;
-}) {
-  if (!genreSlug) return null;
-  const relatedRes = await getMoviesByGenre(genreSlug, 1, { limit: 8 });
-  const relatedMovies = (relatedRes?.items || [])
-    .filter((item) => item.slug !== currentSlug)
-    .slice(0, 6);
+async function WatchSimilarSection({ slug }: { slug: string }) {
+  const { similarMovies, genreLabels } = await getWatchSuggestions(slug);
+  if (similarMovies.length === 0) return null;
 
+  return <WatchSimilarSidebar movies={similarMovies} genreLabels={genreLabels} />;
+}
+
+/**
+ * Server Component tải danh sách phim có liên quan cho khu vực cuộn xuống bên dưới (đã loại trừ 5 phim cột phải)
+ */
+async function WatchRelatedSection({ slug }: { slug: string }) {
+  const { relatedMovies, primaryGenreSlug } = await getWatchSuggestions(slug);
   if (relatedMovies.length === 0) return null;
 
   return (
-    <section className="mt-10 px-3 sm:px-0">
-      <h2 className="font-display mb-4 text-xl font-bold tracking-wide text-white uppercase md:text-2xl">
-        Có thể bạn thích
-      </h2>
+    <section className="px-3 sm:px-0">
+      <div className="mb-4 flex items-center justify-between gap-4">
+        <h2 className="font-display text-xl font-bold tracking-wide text-white uppercase md:text-2xl">
+          Phim có liên quan
+        </h2>
+        {primaryGenreSlug && (
+          <Link
+            href={`/the-loai/${primaryGenreSlug}`}
+            prefetch={false}
+            data-prefetch="intent"
+            className="text-xs font-semibold text-[#9A9AA8] transition hover:text-[#E50914]"
+          >
+            Xem thêm →
+          </Link>
+        )}
+      </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
         {relatedMovies.map((item) => (
           <MovieCard key={item._id} movie={item} />
@@ -72,25 +162,17 @@ async function WatchRelatedSection({
 }
 
 /**
- * Tạo metadata SEO động cho trang xem phim bao gồm tên phim và số tập hiện tại
+ * Tạo metadata SEO tĩnh cấp route cho trang xem phim và khởi chạy sớm truy vấn đề xuất ngay từ chặng đầu
  */
-export async function generateMetadata({
-  params,
-  searchParams,
-}: WatchPageProps): Promise<Metadata> {
+export async function generateMetadata({ params }: WatchPageProps): Promise<Metadata> {
   const { slug } = await params;
-  const { tap } = await searchParams;
   const data = await getMovieDetail(slug);
   if (!data?.movie) return { title: 'Không tìm thấy phim' };
 
-  const firstGenreSlug = data.movie.category?.[0]?.slug;
-  if (firstGenreSlug) {
-    void getMoviesByGenre(firstGenreSlug, 1, { limit: 8 });
-  }
+  void getWatchSuggestions(slug);
 
-  const currentEp = typeof tap === 'string' && tap ? ` - Tập ${tap}` : '';
   return {
-    title: `Đang xem: ${data.movie.name}${currentEp}`,
+    title: `Đang xem: ${data.movie.name}`,
     description:
       data.seoOnPage?.descriptionHead ||
       data.movie.content?.replace(/<[^>]+>/g, '').slice(0, 155),
@@ -98,56 +180,44 @@ export async function generateMetadata({
 }
 
 /**
- * Trang xem phim (/xem-phim/[slug]): đọc tham số ?tap, ?server và ?t (mốc thời gian chia sẻ)
+ * Trang xem phim (/xem-phim/[slug]):
+ * Phục vụ từ Full Route Cache tĩnh (<30ms), còn tham số ?tap, ?server, ?t được đồng bộ tức thì trên Client
  */
-export default async function WatchPage({ params, searchParams }: WatchPageProps) {
+export default async function WatchPage({ params }: WatchPageProps) {
   const { slug } = await params;
-  const { tap, server, t } = await searchParams;
 
   const data = await getMovieDetail(slug);
   if (!data || !data.movie) return notFound();
 
   const servers = data.episodes || [];
-  const serverParam = Array.isArray(server) ? server[0] : server;
-  const tapParam = Array.isArray(tap) ? tap[0] : tap;
-  const timeParam = Array.isArray(t) ? t[0] : t;
-
-  const hasExplicitServerParam = Boolean(serverParam && serverParam.trim());
-  const parsedServerIndex = serverParam ? Math.max(0, parseInt(serverParam, 10) - 1) : 0;
-  const safeServerIndex =
-    parsedServerIndex >= 0 && parsedServerIndex < servers.length ? parsedServerIndex : 0;
-
-  const serverEpisodes = servers[safeServerIndex]?.server_data || [];
-  const parsedEpIndex = tapParam ? Math.max(0, parseInt(tapParam, 10) - 1) : 0;
-  const safeEpIndex =
-    parsedEpIndex >= 0 && parsedEpIndex < serverEpisodes.length ? parsedEpIndex : 0;
-
-  const parsedStartTime = timeParam ? parseInt(timeParam, 10) : NaN;
-  const initialStartTime =
-    Number.isFinite(parsedStartTime) && parsedStartTime > 0 ? parsedStartTime : undefined;
 
   // Mở sẵn kết nối TLS tới máy chủ phát HLS ngay trong HTML trả về từ Server
-  const initialM3u8Origin = extractStreamOriginServer(serverEpisodes[safeEpIndex]?.link_m3u8);
+  const initialM3u8Origin = extractStreamOriginServer(servers[0]?.server_data?.[0]?.link_m3u8);
   if (initialM3u8Origin) {
     preconnect(initialM3u8Origin, { crossOrigin: 'anonymous' });
   }
   preconnect('https://player.phimapi.com');
 
-  const firstGenreSlug = data.movie.category?.[0]?.slug;
-
   return (
-    <WatchExperience
-      movie={data.movie}
-      servers={servers}
-      initialServerIndex={safeServerIndex}
-      hasExplicitServerParam={hasExplicitServerParam}
-      initialEpisodeIndex={safeEpIndex}
-      initialStartTime={initialStartTime}
-      relatedSection={
+    <div className="min-h-screen bg-[#0A0A0D]">
+      <WatchExperience
+        movie={data.movie}
+        servers={servers}
+        initialServerIndex={0}
+        hasExplicitServerParam={false}
+        initialEpisodeIndex={0}
+        similarSidebar={
+          <Suspense fallback={<WatchSimilarSidebarSkeleton />}>
+            <WatchSimilarSection slug={data.movie.slug} />
+          </Suspense>
+        }
+      />
+
+      <div className="mx-auto max-w-[1600px] px-0 pb-14 sm:px-4 md:px-6">
         <Suspense fallback={<WatchRelatedSkeleton />}>
-          <WatchRelatedSection genreSlug={firstGenreSlug} currentSlug={data.movie.slug} />
+          <WatchRelatedSection slug={data.movie.slug} />
         </Suspense>
-      }
-    />
+      </div>
+    </div>
   );
 }

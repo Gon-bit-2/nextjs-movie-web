@@ -8,11 +8,12 @@ interface GenreRailProps {
 }
 
 /**
- * Khối khám phá nhanh theo Quốc gia và Thể loại sử dụng dữ liệu trực tiếp từ API v1
+ * Khối khám phá nhanh theo Quốc gia và Thể loại sử dụng dữ liệu trực tiếp từ API v1:
+ * Tắt prefetch tự động cho 30 thẻ link và bật content-visibility để giảm tải mạng & layout
  */
 export default function GenreRail({ genres, countries }: GenreRailProps) {
   return (
-    <section className="mx-auto w-full max-w-[1600px] px-4 md:px-8 xl:px-12">
+    <section className="cv-row mx-auto w-full max-w-[1600px] px-4 md:px-8 xl:px-12">
       <div className="grid gap-6 rounded-[12px] border border-white/10 bg-[#14141A] p-5 md:p-7 lg:grid-cols-2">
         <div>
           <div className="mb-3.5 flex items-center gap-2">
@@ -26,6 +27,8 @@ export default function GenreRail({ genres, countries }: GenreRailProps) {
               <Link
                 key={country.slug}
                 href={`/quoc-gia/${country.slug}`}
+                prefetch={false}
+                data-prefetch="intent"
                 className="rounded-full border border-white/10 bg-[#1E1E26] px-3.5 py-1.5 text-xs font-medium text-[#F2F2F5] transition hover:border-[#E50914]/60 hover:bg-[#E50914]/15 hover:text-white"
               >
                 {country.name}
@@ -46,6 +49,8 @@ export default function GenreRail({ genres, countries }: GenreRailProps) {
               <Link
                 key={genre.slug}
                 href={`/the-loai/${genre.slug}`}
+                prefetch={false}
+                data-prefetch="intent"
                 className="rounded-full border border-white/10 bg-[#1E1E26] px-3.5 py-1.5 text-xs font-medium text-[#F2F2F5] transition hover:border-[#E50914]/60 hover:bg-[#E50914]/15 hover:text-white"
               >
                 {genre.name}

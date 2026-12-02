@@ -59,7 +59,7 @@ export default function MovieRow({
             <MovieCard
               movie={movie}
               variant="poster"
-              priority={priorityFirstRow && index < 4}
+              eager={priorityFirstRow && index < 4}
             />
           </div>
         ))}

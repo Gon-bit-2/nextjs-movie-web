@@ -52,19 +52,22 @@ export function useWatchProgress({
       }
 
       lastSavedAtRef.current = now;
-      saveWatchProgress({
-        slug: movieSlug,
-        name: movieName,
-        origin_name: originName,
-        thumb_url: thumbUrl,
-        poster_url: posterUrl,
-        episodeName,
-        episodeIndex,
-        serverIndex,
-        currentTime,
-        duration: duration > 0 ? duration : undefined,
-        updatedAt: now,
-      });
+      saveWatchProgress(
+        {
+          slug: movieSlug,
+          name: movieName,
+          origin_name: originName,
+          thumb_url: thumbUrl,
+          poster_url: posterUrl,
+          episodeName,
+          episodeIndex,
+          serverIndex,
+          currentTime,
+          duration: duration > 0 ? duration : undefined,
+          updatedAt: now,
+        },
+        { urgent: force },
+      );
     },
     [episodeIndex, episodeName, movieName, movieSlug, originName, posterUrl, serverIndex, thumbUrl],
   );

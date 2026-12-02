@@ -1,10 +1,12 @@
 'use client';
 
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { preconnect } from 'react-dom';
 import Link from 'next/link';
 import { Check, Play, Search, Sparkles } from 'lucide-react';
 import type { Episode } from '@/types';
 import { useWatchedEpisodesMap } from '@/hooks/usePersonalization';
+import { getStreamOrigin, warmNextEpisodeManifest } from './useVidstackHls';
 
 interface EpisodePanelProps {
   servers: Episode[];
@@ -54,6 +56,18 @@ function EpisodePanel({
     }
   }, [activeEpisodeIndex, layout]);
 
+  /**
+   * Làm ấm kết nối TLS và tải trước playlist .m3u8 của tập phim ngay khi người dùng rê chuột hoặc chạm nút tập
+   */
+  const handleWarmEpisode = useCallback((m3u8Url?: string) => {
+    if (!m3u8Url) return;
+    const origin = getStreamOrigin(m3u8Url);
+    if (origin) {
+      preconnect(origin, { crossOrigin: 'anonymous' });
+    }
+    void warmNextEpisodeManifest(m3u8Url);
+  }, []);
+
   const displayedEpisodes = useMemo(() => {
     const cleanQuery = filterText.trim().toLowerCase();
     if (cleanQuery) {
@@ -83,7 +97,7 @@ function EpisodePanel({
   return (
     <div
       className={`flex flex-col rounded-[10px] border border-white/10 bg-[#14141A] ${
-        layout === 'sidebar' ? 'h-full xl:max-h-[calc(100vh-140px)]' : 'p-4 md:p-6'
+        layout === 'sidebar' ? 'max-h-[380px] xl:max-h-[480px]' : 'p-4 md:p-6'
       }`}
     >
       {/* Tiêu đề & số tập */}
@@ -259,6 +273,9 @@ function EpisodePanel({
                       key={`${ep.slug}-${index}`}
                       ref={isActive ? (el) => { activeItemRef.current = el; } : undefined}
                       type="button"
+                      onPointerEnter={() => handleWarmEpisode(ep.link_m3u8)}
+                      onTouchStart={() => handleWarmEpisode(ep.link_m3u8)}
+                      onFocus={() => handleWarmEpisode(ep.link_m3u8)}
                       onClick={() => onSelectEpisode(index)}
                       aria-current={isActive ? 'true' : undefined}
                       className={tileClass}
@@ -272,6 +289,8 @@ function EpisodePanel({
                   <Link
                     key={`${ep.slug}-${index}`}
                     href={`/xem-phim/${movieSlug}?tap=${index + 1}&server=${safeServerIndex + 1}`}
+                    prefetch={false}
+                    data-prefetch="intent"
                     className={tileClass}
                   >
                     {innerContent}

@@ -18,26 +18,34 @@ export function getStorageRevision(): number {
 }
 
 /**
- * Tăng bộ đếm phiên bản khi nhận sự kiện thay đổi từ tab trình duyệt khác
+ * Xóa bộ đệm RAM và tăng phiên bản khi nhận sự kiện thay đổi từ tab trình duyệt khác
  */
 export function bumpStorageRevisionFromExternal(): void {
+  memoryCache.clear();
   storageRevision += 1;
 }
 
 /**
- * Đọc và cache kết quả JSON.parse trong RAM (tự động phát hiện nếu localStorage bị xóa hoặc ghi từ bên ngoài)
+ * Đọc dữ liệu từ bộ nhớ đệm RAM O(1) (0 lần chạm localStorage.getItem sau lần nạp đầu tiên):
+ * Tự động phát hiện khi localStorage bị xóa trắng (length === 0) để giữ an toàn cho kiểm thử và DevTools
  */
 export function readStorageValue<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
 
   try {
-    const rawValue = window.localStorage.getItem(key);
-    const cached = memoryCache.get(key);
-
-    if (cached && cached.raw === rawValue) {
-      return rawValue === null ? fallback : (cached.parsed as T);
+    if (window.localStorage.length === 0) {
+      if (memoryCache.size > 0) {
+        memoryCache.clear();
+      }
+      return fallback;
     }
 
+    const cached = memoryCache.get(key);
+    if (cached !== undefined) {
+      return cached.raw === null ? fallback : (cached.parsed as T);
+    }
+
+    const rawValue = window.localStorage.getItem(key);
     if (rawValue === null) {
       memoryCache.set(key, { raw: null, parsed: null });
       return fallback;
@@ -62,7 +70,9 @@ export function writeStorageValue<T>(key: string, value: T): void {
     window.localStorage.setItem(key, serialized);
     memoryCache.set(key, { raw: serialized, parsed: value });
     storageRevision += 1;
-    window.dispatchEvent(new CustomEvent(STORAGE_EVENT, { detail: { key, revision: storageRevision } }));
+    window.dispatchEvent(
+      new CustomEvent(STORAGE_EVENT, { detail: { key, revision: storageRevision } }),
+    );
   } catch {
     // Bỏ qua nếu bộ nhớ trình duyệt đầy hoặc bị chặn quyền ghi ở chế độ ẩn danh nghiêm ngặt
   }
@@ -78,7 +88,9 @@ export function removeStorageValue(key: string): void {
     window.localStorage.removeItem(key);
     memoryCache.set(key, { raw: null, parsed: null });
     storageRevision += 1;
-    window.dispatchEvent(new CustomEvent(STORAGE_EVENT, { detail: { key, revision: storageRevision } }));
+    window.dispatchEvent(
+      new CustomEvent(STORAGE_EVENT, { detail: { key, revision: storageRevision } }),
+    );
   } catch {
     // Bỏ qua lỗi quyền truy cập storage
   }

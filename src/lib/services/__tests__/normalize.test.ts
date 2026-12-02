@@ -135,6 +135,28 @@ describe('normalize.ts — chuẩn hóa phản hồi API KKPhim', () => {
     expect(result?.movie.category).toEqual([]);
     expect(result?.movie.country).toEqual([]);
     expect(result?.seoOnPage?.titleHead).toBe('SEO Title');
+    // Đảm bảo đã tách bỏ mảng episodes lồng bên trong đối tượng movie để tránh nhân đôi RSC payload
+    expect('episodes' in (result?.movie ?? {})).toBe(false);
+  });
+
+  it('gọt bỏ các trường nặng không cần thiết (content, actor, director) khỏi từng mục trong danh sách phim', () => {
+    const bloatedItem = {
+      ...BASE_MOVIE,
+      content: '<p>Đoạn mô tả HTML rất dài gây phình gói RSC</p>',
+      actor: ['Diễn viên 1', 'Diễn viên 2'],
+      director: ['Đạo diễn 1'],
+    } as unknown as Movie;
+
+    const listRes = normalizeListResponse({
+      status: 'success',
+      data: { items: [bloatedItem] },
+    });
+
+    const normalizedFirst = listRes?.items[0] as Record<string, unknown> | undefined;
+    expect(normalizedFirst?.name).toBe(BASE_MOVIE.name);
+    expect(normalizedFirst && 'content' in normalizedFirst).toBe(false);
+    expect(normalizedFirst && 'actor' in normalizedFirst).toBe(false);
+    expect(normalizedFirst && 'director' in normalizedFirst).toBe(false);
   });
 
   it('chuẩn hóa chi tiết phim định dạng cũ (movie tách riêng episodes)', () => {

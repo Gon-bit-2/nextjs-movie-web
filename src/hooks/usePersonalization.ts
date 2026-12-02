@@ -98,6 +98,31 @@ function subscribe(onStoreChange: () => void): () => void {
   };
 }
 
+const EMPTY_RECENT_SEARCHES_FALLBACK: string[] = [];
+
+/**
+ * Hook chuyên biệt O(1) chỉ theo dõi lịch sử từ khóa tìm kiếm gần đây cho thanh HeaderSearch
+ */
+export function useRecentSearches(): {
+  recentSearches: string[];
+  rememberSearch: (keyword: string) => void;
+  clearSearches: () => void;
+} {
+  const recentSearches = useSyncExternalStore(
+    subscribe,
+    getRecentSearches,
+    () => EMPTY_RECENT_SEARCHES_FALLBACK,
+  );
+  const rememberSearch = useCallback((keyword: string) => {
+    saveRecentSearch(keyword);
+  }, []);
+  const clearSearches = useCallback(() => {
+    clearRecentSearches();
+  }, []);
+
+  return { recentSearches, rememberSearch, clearSearches };
+}
+
 /**
  * Hook chuyên biệt O(1) chỉ theo dõi tùy chọn trình phát (chống re-render toàn khung xem phim mỗi 5 giây lưu tiến độ)
  */
@@ -152,6 +177,24 @@ export function useLatestMovieProgress(slug: string): MovieProgress | null {
   return useSyncExternalStore(
     subscribe,
     () => getLatestMovieProgress(slug),
+    () => null,
+  );
+}
+
+/**
+ * Hook chuyên biệt O(1) trả về đường dẫn Xem tiếp cho thanh điều hướng di động:
+ * So sánh chuỗi nguyên thủy nên KHÔNG bao giờ gây re-render khi giây xem (currentTime) nhích mỗi 5 giây
+ */
+export function useLatestWatchHref(): string | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      const latest = getWatchProgress()[0];
+      if (!latest) return null;
+      return `/xem-phim/${latest.slug}?tap=${latest.episodeIndex + 1}${
+        latest.serverIndex !== undefined ? `&server=${latest.serverIndex + 1}` : ''
+      }`;
+    },
     () => null,
   );
 }

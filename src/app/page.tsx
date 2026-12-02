@@ -13,13 +13,18 @@ import {
   getHomeMovies,
   getMoviesByCategory,
 } from '@/lib/services/movie';
+import {
+  rankFeaturedSeries,
+  rankFeaturedSingles,
+  rankHotMoviesToday,
+} from '@/lib/services/ranking';
 import { FALLBACK_GENRES, FEATURED_COUNTRIES } from '@/config/navigation';
 
 // Tái tạo dữ liệu trang chủ mỗi 30 phút
 export const revalidate = 1800;
 
 /**
- * Trang chủ PHIMHAY: tải song song API v1 (/v1/api/home và các danh mục chính) để hiển thị nhanh và phong phú
+ * Trang chủ PHIMHAY: tải song song API v1 (/v1/api/home và các danh mục chính) kèm 3 bảng xếp hạng Top 10
  */
 export default async function HomePage() {
   const [
@@ -33,9 +38,9 @@ export default async function HomePage() {
     countriesRaw,
   ] = await Promise.all([
     getHomeMovies(),
-    getMoviesByCategory('phim-bo', 1, { limit: 14 }),
-    getMoviesByCategory('phim-le', 1, { limit: 14 }),
-    getMoviesByCategory('phim-chieu-rap', 1, { limit: 14 }),
+    getMoviesByCategory('phim-bo', 1, { limit: 30 }),
+    getMoviesByCategory('phim-le', 1, { limit: 30 }),
+    getMoviesByCategory('phim-chieu-rap', 1, { limit: 20 }),
     getMoviesByCategory('hoat-hinh', 1, { limit: 14 }),
     getMoviesByCategory('tv-shows', 1, { limit: 14 }),
     getGenres(),
@@ -43,9 +48,20 @@ export default async function HomePage() {
   ]);
 
   const homeItems = homeRes?.items || [];
+  const seriesItems = moviesBoRes?.items || [];
+  const singleItems = moviesLeRes?.items || [];
+  const cinemaItems = chieuRapRes?.items || [];
+
   const heroMovies = homeItems.slice(0, 5);
   const updatedToday = homeItems.slice(0, 16);
-  const topTenMovies = (chieuRapRes?.items?.length ? chieuRapRes.items : homeItems).slice(0, 10);
+
+  // Tính toán 3 bảng xếp hạng Top 10 độc lập từ nguồn dữ liệu thật mà không tốn thêm request mạng
+  const topHotToday = rankHotMoviesToday(
+    [homeItems, cinemaItems, seriesItems.slice(0, 12), singleItems.slice(0, 12)],
+    10,
+  );
+  const topSeries = rankFeaturedSeries(seriesItems, 10);
+  const topSingles = rankFeaturedSingles(singleItems, cinemaItems, 10);
 
   const genres =
     genresRaw.length > 0
@@ -72,23 +88,50 @@ export default async function HomePage() {
           priorityFirstRow
         />
 
-        <TopTenRow movies={topTenMovies} />
+        <TopTenRow
+          eyebrow="Xu hướng"
+          title="Top 10 bộ phim hot hôm nay"
+          subtitle="Tổng hợp những tác phẩm đang tăng nhiệt mạnh nhất trong ngày"
+          movies={topHotToday}
+          href="/danh-sach/phim-moi"
+          accent="red"
+        />
+
+        <TopTenRow
+          eyebrow="Bảng xếp hạng dài tập"
+          title="Top 10 phim bộ nổi bật nhất"
+          subtitle="Các bộ phim truyền hình được chấm điểm và theo dõi cao nhất"
+          movies={topSeries}
+          href="/danh-sach/phim-bo"
+          accent="gold"
+          deferOffscreen
+        />
 
         <MovieRow
-          title="Phim bộ nổi bật"
-          movies={moviesBoRes?.items || []}
+          title="Phim bộ mới cập nhật"
+          movies={seriesItems.slice(0, 14)}
           href="/danh-sach/phim-bo"
+        />
+
+        <TopTenRow
+          eyebrow="Điện ảnh chọn lọc"
+          title="Top 10 phim lẻ nổi bật"
+          subtitle="Những phim điện ảnh điểm cao đáng thưởng thức nhất"
+          movies={topSingles}
+          href="/danh-sach/phim-le"
+          accent="coral"
+          deferOffscreen
         />
 
         <MovieRow
           title="Phim lẻ chọn lọc"
-          movies={moviesLeRes?.items || []}
+          movies={singleItems.slice(0, 14)}
           href="/danh-sach/phim-le"
         />
 
         <MovieRow
           title="Phim chiếu rạp"
-          movies={chieuRapRes?.items || []}
+          movies={cinemaItems.slice(0, 14)}
           href="/danh-sach/phim-chieu-rap"
         />
 

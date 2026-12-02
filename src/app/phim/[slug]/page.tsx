@@ -3,14 +3,15 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { Clock, Globe, Star } from 'lucide-react';
+import type { Episode, MovieDetail } from '@/types';
 import {
+  getHomeMovies,
   getImageUrl,
   getMovieDetail,
   getMovieImages,
   getMovieKeywords,
   getMoviePeoples,
   getMoviesByGenre,
-  getTmdbImageUrl,
 } from '@/lib/services/movie';
 import ImageWithFallback from '@/components/common/ImageWithFallback';
 import Breadcrumb from '@/components/common/Breadcrumb';
@@ -18,11 +19,44 @@ import MovieCard from '@/components/common/MovieCard';
 import MovieActionButtons from '@/components/movies/MovieActionButtons';
 import SmartWatchButton from '@/components/movies/SmartWatchButton';
 import MovieDetailTabs from '@/components/movies/MovieDetailTabs';
-import MovieCommunitySection from '@/components/movies/MovieCommunitySection';
+import LazyMovieCommunitySection from '@/components/movies/LazyMovieCommunitySection';
 import MovieJsonLd from '@/components/seo/MovieJsonLd';
+
+// Lưu đệm tĩnh ISR trang chi tiết phim trong 1 giờ, cập nhật nền mượt mà khi có tập mới
+export const revalidate = 3600;
 
 interface MovieDetailProps {
   params: Promise<{ slug: string }>;
+}
+
+/**
+ * Dựng sẵn (SSG) các bộ phim nổi bật nhất trên trang chủ ngay lúc build để phản hồi 0ms
+ */
+export async function generateStaticParams() {
+  try {
+    const home = await getHomeMovies();
+    return (home?.items ?? []).slice(0, 12).map((movie) => ({ slug: movie.slug }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Gọt bỏ toàn bộ chuỗi URL phát (link_m3u8, link_embed) khỏi danh sách tập truyền xuống trang Chi tiết:
+ * Trang /phim/[slug] chỉ cần tên tập và slug để tạo Link, giúp giảm 150-300KB RSC payload cho phim bộ dài tập
+ */
+function stripServerStreamUrls(servers: Episode[]): Episode[] {
+  return servers.map((server) => ({
+    server_name: server.server_name,
+    is_ai: server.is_ai,
+    server_data: (server.server_data || []).map((ep) => ({
+      name: ep.name,
+      slug: ep.slug,
+      filename: '',
+      link_embed: '',
+      link_m3u8: '',
+    })),
+  }));
 }
 
 /**
@@ -41,6 +75,40 @@ function RelatedMoviesSkeleton() {
         ))}
       </div>
     </section>
+  );
+}
+
+/**
+ * Server Component tải bất đồng bộ Diễn viên, Hình ảnh HD, Từ khóa và JSON-LD mà không chặn TTFB của khung chính
+ */
+async function MovieDetailTabsStream({
+  slug,
+  movie,
+  lightServers,
+}: {
+  slug: string;
+  movie: MovieDetail;
+  lightServers: Episode[];
+}) {
+  const [peoplesRes, imagesRes, keywords] = await Promise.all([
+    getMoviePeoples(slug),
+    getMovieImages(slug),
+    getMovieKeywords(slug),
+  ]);
+
+  return (
+    <>
+      <MovieJsonLd movie={movie} peoples={peoplesRes.peoples} />
+      <MovieDetailTabs
+        movie={movie}
+        servers={lightServers}
+        peoples={peoplesRes.peoples}
+        profileBaseUrl={peoplesRes.profileBaseUrl}
+        images={imagesRes.images}
+        backdropBaseUrl={imagesRes.backdropBaseUrl}
+        keywords={keywords}
+      />
+    </>
   );
 }
 
@@ -70,6 +138,8 @@ async function RelatedMoviesSection({
         </h2>
         <Link
           href={`/the-loai/${genreSlug}`}
+          prefetch={false}
+          data-prefetch="intent"
           className="text-xs font-semibold text-[#9A9AA8] transition hover:text-[#E50914]"
         >
           Xem thêm →
@@ -121,40 +191,36 @@ export async function generateMetadata({ params }: MovieDetailProps): Promise<Me
 }
 
 /**
- * Trang chi tiết phim (/phim/[slug]) sử dụng toàn bộ dữ liệu API v1 (TMDB/IMDb, peoples, images, keywords)
+ * Trang chi tiết phim (/phim/[slug]):
+ * - Chỉ đợi getMovieDetail ở khung chính để phản hồi Poster, Nút Xem Ngay & Danh sách tập nhanh nhất
+ * - Stream bất đồng bộ các tab phụ trợ và tách gói Bình luận sang code-splitting
  */
 export default async function MovieDetailPage({ params }: MovieDetailProps) {
   const { slug } = await params;
 
-  // Gọi song song chi tiết phim cùng 3 endpoint phụ trợ để giảm thời gian chờ
-  const [data, peoplesRes, imagesRes, keywords] = await Promise.all([
-    getMovieDetail(slug),
-    getMoviePeoples(slug),
-    getMovieImages(slug),
-    getMovieKeywords(slug),
-  ]);
+  // Kích hoạt sớm các endpoint phụ trợ chạy nền song song trong khi chỉ await dữ liệu cốt lõi
+  void getMoviePeoples(slug);
+  void getMovieImages(slug);
+  void getMovieKeywords(slug);
 
+  const data = await getMovieDetail(slug);
   if (!data || !data.movie) {
     return notFound();
   }
 
   const { movie } = data;
-  const servers = data.episodes || [];
-  const firstEpisodeName = servers[0]?.server_data?.[0]?.name;
+  const rawServers = data.episodes || [];
+  const firstEpisode = rawServers[0]?.server_data?.[0];
+  const lightServers = stripServerStreamUrls(rawServers);
 
-  // Chọn ảnh backdrop HD từ TMDB nếu có, dự phòng về thumb_url
-  const tmdbBackdrop = imagesRes.images.find((img) => img.type === 'backdrop');
-  const heroBackdropUrl = tmdbBackdrop
-    ? getTmdbImageUrl(tmdbBackdrop.file_path, imagesRes.backdropBaseUrl)
-    : getImageUrl(movie.thumb_url || movie.poster_url);
-
+  // Dùng ngay ảnh ngang thumb_url đã có sẵn trong bộ đệm trình duyệt từ thẻ phim để LCP lên hình tức thì
+  const heroBackdropUrl = getImageUrl(movie.thumb_url || movie.poster_url);
   const firstGenreSlug = movie.category?.[0]?.slug;
   const cleanSummary = movie.content ? movie.content.replace(/<[^>]+>/g, '').trim() : '';
 
   return (
     <div className="relative min-h-screen bg-[#0A0A0D] pb-16">
-      <MovieJsonLd movie={movie} peoples={peoplesRes.peoples} />
-      {/* Ảnh nền Backdrop HD + hạt phim + chuyển sắc mượt vào nền tối */}
+      {/* Ảnh nền Backdrop + hạt phim + chuyển sắc mượt vào nền tối */}
       <div className="relative h-[42vh] min-h-[300px] w-full overflow-hidden md:h-[58vh]">
         <ImageWithFallback
           src={heroBackdropUrl}
@@ -253,6 +319,8 @@ export default async function MovieDetailPage({ params }: MovieDetailProps) {
                 <Link
                   key={country.slug}
                   href={`/quoc-gia/${country.slug}`}
+                  prefetch={false}
+                  data-prefetch="intent"
                   className="inline-flex items-center gap-1 rounded-full border border-white/12 bg-[#14141A] px-3 py-1 text-xs font-medium text-[#F2F2F5] transition hover:border-[#E50914]/50 hover:text-white"
                 >
                   <Globe className="h-3 w-3 text-[#9A9AA8]" />
@@ -263,6 +331,8 @@ export default async function MovieDetailPage({ params }: MovieDetailProps) {
                 <Link
                   key={cat.slug}
                   href={`/the-loai/${cat.slug}`}
+                  prefetch={false}
+                  data-prefetch="intent"
                   className="rounded-full border border-white/10 bg-[#14141A] px-3 py-1 text-xs font-medium text-[#9A9AA8] transition hover:border-white/25 hover:text-white"
                 >
                   {cat.name}
@@ -278,25 +348,35 @@ export default async function MovieDetailPage({ params }: MovieDetailProps) {
 
             {/* Hàng nút hành động chính */}
             <div className="mt-6 flex flex-wrap items-center gap-3">
-              <SmartWatchButton slug={movie.slug} firstEpisodeName={firstEpisodeName} />
+              <SmartWatchButton
+                slug={movie.slug}
+                firstEpisodeName={firstEpisode?.name}
+                firstEpisodeM3u8={firstEpisode?.link_m3u8}
+              />
               <MovieActionButtons movie={movie} showLabels showShare />
             </div>
           </div>
         </div>
 
-        {/* Khu vực nội dung dạng Tabs */}
-        <MovieDetailTabs
-          movie={movie}
-          servers={servers}
-          peoples={peoplesRes.peoples}
-          profileBaseUrl={peoplesRes.profileBaseUrl}
-          images={imagesRes.images}
-          backdropBaseUrl={imagesRes.backdropBaseUrl}
-          keywords={keywords}
-        />
+        {/* Khu vực nội dung dạng Tabs: hiện ngay danh sách tập ở t=0ms trong khi Diễn viên/Hình ảnh stream nền */}
+        <Suspense
+          fallback={
+            <MovieDetailTabs
+              movie={movie}
+              servers={lightServers}
+              peoples={[]}
+              profileBaseUrl="https://image.tmdb.org/t/p/w185"
+              images={[]}
+              backdropBaseUrl="https://image.tmdb.org/t/p/w1280"
+              keywords={[]}
+            />
+          }
+        >
+          <MovieDetailTabsStream slug={slug} movie={movie} lightServers={lightServers} />
+        </Suspense>
 
-        {/* Khu vực Đánh giá sao & Thảo luận cộng đồng chống Spoiler */}
-        <MovieCommunitySection movieSlug={movie.slug} movieName={movie.name} />
+        {/* Khu vực Đánh giá sao & Thảo luận cộng đồng chống Spoiler (nạp trễ code-splitting) */}
+        <LazyMovieCommunitySection movieSlug={movie.slug} movieName={movie.name} />
 
         {/* Phim cùng thể loại stream bất đồng bộ không chặn khung chính */}
         <Suspense fallback={<RelatedMoviesSkeleton />}>

@@ -3,7 +3,7 @@
 import '@vidstack/react/player/styles/default/theme.css';
 import '@vidstack/react/player/styles/default/layouts/video.css';
 
-import { memo, useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { preconnect } from 'react-dom';
 import {
   MediaPlayer,
@@ -22,9 +22,10 @@ import {
 import { AlertCircle, MonitorPlay, RefreshCw, Server } from 'lucide-react';
 import type { EpisodeItem } from '@/types';
 import {
-  HLS_VOD_CONFIG,
   VIDSTACK_VI_TRANSLATIONS,
+  createVodHlsConfig,
   getStreamOrigin,
+  preloadHlsLibrary,
   warmNextEpisodeManifest,
 } from './useVidstackHls';
 import { useWatchProgress } from './useWatchProgress';
@@ -37,6 +38,33 @@ const SKIP_INTRO_SECONDS = 85;
 const SKIP_INTRO_WINDOW_MIN = 5;
 const SKIP_INTRO_WINDOW_MAX = 180;
 const MIN_DURATION_FOR_INTRO_SKIP = 600;
+
+interface PlayerTransientUiState {
+  key: string;
+  fatalError: string | null;
+  resumeDismissed: boolean;
+  showNextOverlay: boolean;
+  nextDismissed: boolean;
+  showSkipIntro: boolean;
+  skipIntroUsed: boolean;
+  retryNonce: number;
+}
+
+/**
+ * Tạo trạng thái giao diện khởi đầu sạch theo khóa phiên phát (loại bỏ hoàn toàn cascading re-render khi đổi tập)
+ */
+function createCleanTransientState(key: string, isRestart: boolean): PlayerTransientUiState {
+  return {
+    key,
+    fatalError: null,
+    resumeDismissed: isRestart,
+    showNextOverlay: false,
+    nextDismissed: false,
+    showSkipIntro: false,
+    skipIntroUsed: false,
+    retryNonce: 0,
+  };
+}
 
 interface VideoPlayerProps {
   episodes: EpisodeItem[];
@@ -62,7 +90,10 @@ interface VideoPlayerProps {
 }
 
 /**
- * Trình phát phim chính sử dụng Vidstack + hls.js (VOD), nhớ tốc độ/âm lượng, bỏ qua intro và dự phòng Embed
+ * Trình phát phim chính sử dụng Vidstack + hls.js (VOD):
+ * - Nạp hls.js song song không chờ IntersectionObserver (load="eager")
+ * - Tự phục hồi lỗi mạng/giải mã tại chỗ (startLoad / recoverMediaError) giữ nguyên bộ đệm MediaSource
+ * - Quản lý trạng thái theo khóa phiên phát (0 cascading render khi chuyển tập)
  */
 function VideoPlayer({
   episodes,
@@ -87,22 +118,44 @@ function VideoPlayer({
   const playerRef = useRef<MediaPlayerInstance | null>(null);
   const warmedEpisodeRef = useRef<number | null>(null);
   const retryCountRef = useRef(0);
+  const hasUrlStartTarget = Boolean(initialStartTime && initialStartTime > 0);
   const appliedUrlStartRef = useRef(false);
 
-  const [fatalError, setFatalError] = useState<string | null>(null);
-  const [resumeSeconds, setResumeSeconds] = useState<number>(0);
-  const [showNextOverlay, setShowNextOverlay] = useState<boolean>(false);
-  const [nextDismissed, setNextDismissed] = useState<boolean>(false);
-  const [showSkipIntro, setShowSkipIntro] = useState<boolean>(false);
-  const [skipIntroUsed, setSkipIntroUsed] = useState<boolean>(false);
-  const [retryNonce, setRetryNonce] = useState<number>(0);
+  const sessionKey = `${currentServerIndex}:${currentEpisodeIndex}:${restartSignal}`;
+  const [uiState, setUiState] = useState<PlayerTransientUiState>(() =>
+    createCleanTransientState(sessionKey, restartSignal > 0),
+  );
+
+  const activeUi = useMemo(
+    () =>
+      uiState.key === sessionKey
+        ? uiState
+        : createCleanTransientState(sessionKey, restartSignal > 0),
+    [restartSignal, sessionKey, uiState],
+  );
+
+  /**
+   * Cập nhật một phần trạng thái giao diện của đúng phiên tập hiện hành
+   */
+  const patchUi = useCallback(
+    (patch: Partial<Omit<PlayerTransientUiState, 'key'>>) => {
+      setUiState((prev) => {
+        const base =
+          prev.key === sessionKey
+            ? prev
+            : createCleanTransientState(sessionKey, restartSignal > 0);
+        return { ...base, ...patch };
+      });
+    },
+    [restartSignal, sessionKey],
+  );
 
   const episode = episodes[currentEpisodeIndex];
   const nextEpisode = episodes[currentEpisodeIndex + 1];
   const streamOrigin = getStreamOrigin(episode?.link_m3u8);
   const nextStreamOrigin = getStreamOrigin(nextEpisode?.link_m3u8);
 
-  // Chỉ mở sẵn kết nối TLS khi origin của luồng phát thực sự thay đổi (không lặp mỗi lần re-render)
+  // Mở sẵn kết nối TLS khi origin của luồng phát thực sự thay đổi
   useEffect(() => {
     if (streamOrigin) {
       preconnect(streamOrigin, { crossOrigin: 'anonymous' });
@@ -124,35 +177,25 @@ function VideoPlayer({
     serverIndex: currentServerIndex,
   });
 
-  // Đặt lại trạng thái lỗi, gợi ý tiếp tục, bỏ qua intro khi đổi tập hoặc đổi server
+  // Đọc mốc thời gian đã lưu của tập hiện tại khi mới mở (không kích hoạt setState trong useEffect)
+  const initialSavedSeconds = useMemo(() => {
+    if (activeUi.resumeDismissed || (hasUrlStartTarget && restartSignal === 0)) {
+      return 0;
+    }
+    return readSavedTime();
+  }, [activeUi.resumeDismissed, hasUrlStartTarget, readSavedTime, restartSignal]);
+
+  // Đặt lại các bộ đếm ref bên ngoài khi chuyển tập hoặc đổi server
   useEffect(() => {
     retryCountRef.current = 0;
     warmedEpisodeRef.current = null;
     if (currentTimeRef) currentTimeRef.current = 0;
+  }, [currentEpisodeIndex, currentServerIndex, currentTimeRef]);
 
-    setFatalError(null);
-    setShowNextOverlay(false);
-    setNextDismissed(false);
-    setShowSkipIntro(false);
-    setSkipIntroUsed(false);
-
-    // Nếu đang mở bằng link chia sẻ có ?t= thì không hiện hộp hỏi tiếp tục cũ
-    if (initialStartTime && initialStartTime > 0 && !appliedUrlStartRef.current) {
-      setResumeSeconds(0);
-      return;
-    }
-
-    const saved = readSavedTime();
-    setResumeSeconds(saved);
-  }, [currentEpisodeIndex, currentServerIndex, currentTimeRef, initialStartTime, readSavedTime]);
-
-  // Xử lý yêu cầu Xem lại từ đầu từ thanh tiện ích bên ngoài
+  // Xử lý yêu cầu Xem lại từ đầu trực tiếp lên phần tử trình phát và bộ lưu trữ
   useEffect(() => {
     if (restartSignal === 0) return;
     resetCurrentProgress();
-    setResumeSeconds(0);
-    setShowNextOverlay(false);
-    setSkipIntroUsed(false);
     if (playerRef.current) {
       playerRef.current.currentTime = 0;
       void playerRef.current.play().catch(() => {});
@@ -160,12 +203,12 @@ function VideoPlayer({
   }, [restartSignal, resetCurrentProgress]);
 
   /**
-   * Cấu hình HLSProvider của Vidstack với thư viện hls.js cục bộ và thông số VOD ổn định
+   * Cấu hình HLSProvider với arrow-loader nạp sẵn hls.js (tránh lỗi kiểm tra .prototype của Vidstack)
    */
   const handleProviderChange = useCallback((provider: MediaProviderAdapter | null) => {
     if (isHLSProvider(provider)) {
-      provider.library = () => import('hls.js');
-      provider.config = HLS_VOD_CONFIG;
+      provider.library = () => preloadHlsLibrary();
+      provider.config = createVodHlsConfig();
     }
   }, []);
 
@@ -186,33 +229,45 @@ function VideoPlayer({
 
       // Hiện nút Bỏ qua intro trong cửa sổ 5s..180s đối với phim dài > 10 phút
       const shouldShowSkip =
-        !skipIntroUsed &&
+        !activeUi.skipIntroUsed &&
         duration > MIN_DURATION_FOR_INTRO_SKIP &&
         currentTime >= SKIP_INTRO_WINDOW_MIN &&
         currentTime <= SKIP_INTRO_WINDOW_MAX;
-      setShowSkipIntro((prev) => (prev === shouldShowSkip ? prev : shouldShowSkip));
+
+      if (activeUi.showSkipIntro !== shouldShowSkip) {
+        patchUi({ showSkipIntro: shouldShowSkip });
+      }
 
       if (duration > 60 && nextEpisode) {
         const progressRatio = currentTime / duration;
-        if (progressRatio >= 0.85 && warmedEpisodeRef.current !== currentEpisodeIndex + 1) {
+        if (progressRatio >= 0.8 && warmedEpisodeRef.current !== currentEpisodeIndex + 1) {
           warmedEpisodeRef.current = currentEpisodeIndex + 1;
           void warmNextEpisodeManifest(nextEpisode.link_m3u8);
         }
 
         const remaining = duration - currentTime;
-        if (autoNext && !nextDismissed && remaining <= 10 && remaining > 0.5) {
-          setShowNextOverlay(true);
+        if (
+          autoNext &&
+          !activeUi.nextDismissed &&
+          !activeUi.showNextOverlay &&
+          remaining <= 10 &&
+          remaining > 0.5
+        ) {
+          patchUi({ showNextOverlay: true });
         }
       }
     },
     [
+      activeUi.nextDismissed,
+      activeUi.showNextOverlay,
+      activeUi.showSkipIntro,
+      activeUi.skipIntroUsed,
       autoNext,
       currentEpisodeIndex,
       currentTimeRef,
-      nextDismissed,
       nextEpisode,
+      patchUi,
       reportTime,
-      skipIntroUsed,
     ],
   );
 
@@ -220,7 +275,9 @@ function VideoPlayer({
    * Xử lý khi trình phát sẵn sàng: xóa lỗi cũ và tua 1 lần đến mốc ?t= nếu có
    */
   const handleCanPlay = useCallback(() => {
-    setFatalError(null);
+    if (activeUi.fatalError !== null) {
+      patchUi({ fatalError: null });
+    }
     retryCountRef.current = 0;
 
     if (
@@ -237,23 +294,48 @@ function VideoPlayer({
           : initialStartTime;
       playerRef.current.currentTime = clamped;
     }
-  }, [initialStartTime]);
+  }, [activeUi.fatalError, initialStartTime, patchUi]);
 
   /**
-   * Xử lý lỗi phát luồng: tự thử lại tối đa 2 lần, sau đó hiển thị bảng lựa chọn dự phòng
+   * Dịch thông báo lỗi kỹ thuật tiếng Anh từ hls.js sang hướng dẫn tiếng Việt rõ nguyên nhân (đặc biệt lỗi DNS nhà mạng chặn CDN nguồn)
    */
-  const handleError = useCallback((detail: MediaErrorDetail) => {
-    if (retryCountRef.current < 2) {
-      retryCountRef.current += 1;
-      setRetryNonce((n) => n + 1);
-      return;
-    }
+  const formatFriendlyPlayerError = useCallback(
+    (rawMessage?: string): string => {
+      const host = streamOrigin ? streamOrigin.replace(/^https?:\/\//, '') : 'máy chủ nguồn phim';
+      const lower = (rawMessage || '').toLowerCase();
 
-    setFatalError(
-      detail?.message ||
-        'Không thể tải luồng video trực tiếp lúc này. Bạn có thể chuyển sang trình phát dự phòng hoặc đổi server.',
-    );
-  }, []);
+      if (lower.includes('status 0') || lower.includes('network error') || lower.includes('manifest')) {
+        return `Không thể kết nối tới máy chủ phát (${host}). Tên miền CDN nguồn phim hiện không phân giải được trên DNS nhà mạng của bạn (ERR_NAME_NOT_RESOLVED) — hãy bật DNS an toàn (1.1.1.1 / 8.8.8.8) trong cài đặt trình duyệt hoặc đổi sang phim/server khác.`;
+      }
+
+      return (
+        rawMessage ||
+        'Không thể tải luồng video trực tiếp lúc này. Bạn có thể chuyển sang trình phát dự phòng hoặc đổi server.'
+      );
+    },
+    [streamOrigin],
+  );
+
+  /**
+   * Xử lý lỗi phát luồng nghiêm trọng: thử lại nhanh 1 lần, nếu lỗi kết nối/DNS (status 0) thì báo ngay không lặp vô ích
+   */
+  const handleError = useCallback(
+    (detail: MediaErrorDetail) => {
+      const msg = detail?.message || '';
+      const isDnsOrZeroStatus = msg.toLowerCase().includes('status 0');
+
+      if (!isDnsOrZeroStatus && retryCountRef.current < 1) {
+        retryCountRef.current += 1;
+        patchUi({ retryNonce: activeUi.retryNonce + 1 });
+        return;
+      }
+
+      patchUi({
+        fatalError: formatFriendlyPlayerError(msg),
+      });
+    },
+    [activeUi.retryNonce, formatFriendlyPlayerError, patchUi],
+  );
 
   /**
    * Báo trạng thái đang phát ra ngoài mà không tạo hàm ẩn danh mới mỗi lần render
@@ -277,9 +359,9 @@ function VideoPlayer({
     flushProgress(true);
     onPlayingChange?.(false);
     if (autoNext && nextEpisode) {
-      setShowNextOverlay(true);
+      patchUi({ showNextOverlay: true });
     }
-  }, [autoNext, flushProgress, nextEpisode, onPlayingChange]);
+  }, [autoNext, flushProgress, nextEpisode, onPlayingChange, patchUi]);
 
   /**
    * Tua nhanh thêm 85 giây để bỏ qua phần mở đầu
@@ -293,54 +375,52 @@ function VideoPlayer({
         ? Math.min(duration - 5, player.currentTime + SKIP_INTRO_SECONDS)
         : player.currentTime + SKIP_INTRO_SECONDS;
     player.currentTime = target;
-    setSkipIntroUsed(true);
-    setShowSkipIntro(false);
-  }, []);
+    patchUi({ skipIntroUsed: true, showSkipIntro: false });
+  }, [patchUi]);
 
   /**
    * Tua nhanh đến mốc thời gian đã lưu khi người dùng đồng ý tiếp tục xem
    */
   const handleResume = useCallback(() => {
-    const target = resumeSeconds;
-    setResumeSeconds(0);
+    const target = initialSavedSeconds;
+    patchUi({ resumeDismissed: true });
     if (playerRef.current && target > 0) {
       playerRef.current.currentTime = target;
       void playerRef.current.play().catch(() => {});
     }
-  }, [resumeSeconds]);
+  }, [initialSavedSeconds, patchUi]);
 
   /**
    * Xóa tiến độ cũ và bắt đầu phát tập hiện tại từ giây 0
    */
   const handleRestartFromPrompt = useCallback(() => {
     resetCurrentProgress();
-    setResumeSeconds(0);
+    patchUi({ resumeDismissed: true });
     if (playerRef.current) {
       playerRef.current.currentTime = 0;
       void playerRef.current.play().catch(() => {});
     }
-  }, [resetCurrentProgress]);
+  }, [patchUi, resetCurrentProgress]);
 
   /**
    * Thử khởi chạy lại nguồn HLS hiện tại
    */
   const handleManualRetry = useCallback(() => {
     retryCountRef.current = 0;
-    setFatalError(null);
     onToggleEmbedMode(false);
-    setRetryNonce((n) => n + 1);
-  }, [onToggleEmbedMode]);
+    patchUi({ fatalError: null, retryNonce: activeUi.retryNonce + 1 });
+  }, [activeUi.retryNonce, onToggleEmbedMode, patchUi]);
 
   /**
    * Chuyển sang tập kế tiếp ngay lập tức
    */
   const handlePlayNext = useCallback(() => {
-    setShowNextOverlay(false);
+    patchUi({ showNextOverlay: false });
     if (nextEpisode) {
       flushProgress(true);
       onSelectEpisode(currentEpisodeIndex + 1);
     }
-  }, [currentEpisodeIndex, flushProgress, nextEpisode, onSelectEpisode]);
+  }, [currentEpisodeIndex, flushProgress, nextEpisode, onSelectEpisode, patchUi]);
 
   if (!episode) {
     return (
@@ -365,8 +445,8 @@ function VideoPlayer({
   }
 
   const streamSrc =
-    retryNonce > 0
-      ? `${episode.link_m3u8}${episode.link_m3u8.includes('?') ? '&' : '?'}r=${retryNonce}`
+    activeUi.retryNonce > 0
+      ? `${episode.link_m3u8}${episode.link_m3u8.includes('?') ? '&' : '?'}r=${activeUi.retryNonce}`
       : episode.link_m3u8;
 
   return (
@@ -380,8 +460,8 @@ function VideoPlayer({
         viewType="video"
         streamType="on-demand"
         load="eager"
+        logLevel="silent"
         playsInline
-        crossOrigin="anonymous"
         autoPlay
         onProviderChange={handleProviderChange}
         onCanPlay={handleCanPlay}
@@ -409,41 +489,40 @@ function VideoPlayer({
       </MediaPlayer>
 
       {/* Thông báo hỏi tiếp tục xem */}
-      {resumeSeconds > 10 && !fatalError && (
+      {initialSavedSeconds > 10 && !activeUi.resumeDismissed && !activeUi.fatalError && (
         <ResumePrompt
-          savedSeconds={resumeSeconds}
+          savedSeconds={initialSavedSeconds}
           onResume={handleResume}
           onRestart={handleRestartFromPrompt}
-          onDismiss={() => setResumeSeconds(0)}
+          onDismiss={() => patchUi({ resumeDismissed: true })}
         />
       )}
 
       {/* Nút Bỏ qua intro +85s */}
-      {showSkipIntro && !showNextOverlay && !fatalError && (
+      {activeUi.showSkipIntro && !activeUi.showNextOverlay && !activeUi.fatalError && (
         <SkipIntroButton onSkip={handleSkipIntro} />
       )}
 
       {/* Lớp phủ tự chuyển tập tiếp theo */}
-      {showNextOverlay && nextEpisode && !fatalError && (
+      {activeUi.showNextOverlay && nextEpisode && !activeUi.fatalError && (
         <NextEpisodeOverlay
           nextEpisodeName={`${movieName} · ${nextEpisode.name}`}
           onPlayNext={handlePlayNext}
           onCancel={() => {
-            setShowNextOverlay(false);
-            setNextDismissed(true);
+            patchUi({ showNextOverlay: false, nextDismissed: true });
           }}
         />
       )}
 
       {/* Lớp phủ xử lý lỗi với 3 lựa chọn khôi phục */}
-      {fatalError && (
+      {activeUi.fatalError && (
         <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-[#0A0A0D]/95 p-6 text-center backdrop-blur-sm">
           <AlertCircle className="mb-3 h-11 w-11 text-[#E50914]" />
           <h3 className="font-display text-xl font-bold tracking-wide text-white uppercase">
             Nguồn phát gặp sự cố
           </h3>
           <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#9A9AA8] sm:text-sm">
-            {fatalError}
+            {activeUi.fatalError}
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
             <button
@@ -457,7 +536,7 @@ function VideoPlayer({
             <button
               type="button"
               onClick={() => {
-                setFatalError(null);
+                patchUi({ fatalError: null });
                 onToggleEmbedMode(true);
               }}
               className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/20 sm:text-sm"
@@ -469,7 +548,7 @@ function VideoPlayer({
               <button
                 type="button"
                 onClick={() => {
-                  setFatalError(null);
+                  patchUi({ fatalError: null });
                   onSuggestNextServer();
                 }}
                 className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#1E1E26] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#2a2a36] sm:text-sm"

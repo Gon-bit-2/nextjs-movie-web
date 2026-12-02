@@ -12,6 +12,7 @@ import {
   getWatchProgress,
   hydratePersonalizationFromCloud,
   subscribePersonalizationMutations,
+  type PersonalizationMutation,
 } from '@/lib/storage/movie-personalization';
 import { clearSyncQueue, enqueueSyncMutation, readSyncQueue, replaceSyncQueue } from './queue';
 
@@ -36,31 +37,63 @@ const statusSubscribers = new Set<() => void>();
 
 let activeUserId: string | null = null;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let flushScheduledForAt: number = 0;
 let isFlushing = false;
 let isPulling = false;
 let engineCleanup: (() => void) | null = null;
 
-const DEBOUNCE_FLUSH_MS = 2000;
+export const URGENT_FLUSH_DELAY_MS = 2000;
+export const PROGRESS_SYNC_WINDOW_MS = 35_000;
 const MIN_VISIBILITY_PULL_INTERVAL_MS = 60_000;
 
 /**
- * Cập nhật snapshot trạng thái đồng bộ và thông báo cho mọi component đang theo dõi
+ * Cập nhật snapshot trạng thái đồng bộ có kiểm tra trùng lặp nông (chống re-render thừa mỗi 5s lưu tiến độ)
  */
 function updateStatus(partial: Partial<SyncStatusSnapshot>): void {
+  const nextState = partial.state ?? currentSnapshot.state;
+  const nextLastSynced =
+    partial.lastSyncedAt !== undefined ? partial.lastSyncedAt : currentSnapshot.lastSyncedAt;
+  const nextPending = partial.pendingCount ?? currentSnapshot.pendingCount;
+  const nextCloudCount = partial.cloudWatchCount ?? currentSnapshot.cloudWatchCount;
+
+  if (
+    nextState === currentSnapshot.state &&
+    nextLastSynced === currentSnapshot.lastSyncedAt &&
+    nextPending === currentSnapshot.pendingCount &&
+    nextCloudCount === currentSnapshot.cloudWatchCount
+  ) {
+    return;
+  }
+
   currentSnapshot = {
-    ...currentSnapshot,
-    ...partial,
+    state: nextState,
+    lastSyncedAt: nextLastSynced,
+    pendingCount: nextPending,
+    cloudWatchCount: nextCloudCount,
   };
   statusSubscribers.forEach((cb) => cb());
 }
 
 /**
- * Đẩy toàn bộ các thao tác trong hàng đợi lên Supabase tuần tự theo thứ tự nhân quả
+ * Xác định độ trễ đẩy Cloud phù hợp cho từng loại thao tác:
+ * - Nhịp xem phim tự động mỗi 5s được gom vào cửa sổ 35s/lần (giảm ~90% request mạng tranh chấp với HLS)
+ * - Thao tác chủ động (Lưu, Thích, Cài đặt, Tạm dừng, Xem xong) được đẩy nhanh sau 2s
+ */
+export function resolveMutationFlushDelayMs(mutation: PersonalizationMutation): number {
+  if (mutation.kind === 'upsert_progress' && !mutation.urgent && !mutation.item.completed) {
+    return PROGRESS_SYNC_WINDOW_MS;
+  }
+  return URGENT_FLUSH_DELAY_MS;
+}
+
+/**
+ * Đẩy toàn bộ các thao tác trong hàng đợi lên Supabase theo lô tối ưu
  */
 export async function flushSyncQueueNow(): Promise<void> {
   if (flushTimer) {
     clearTimeout(flushTimer);
     flushTimer = null;
+    flushScheduledForAt = 0;
   }
 
   if (!activeUserId || isFlushing) return;
@@ -79,8 +112,8 @@ export async function flushSyncQueueNow(): Promise<void> {
   updateStatus({ state: 'syncing', pendingCount: queue.length });
 
   try {
-      const { remaining, schemaMissing: hitSchemaMissing } =
-        await remote.executeRemoteMutationsBatch(supabase, activeUserId, queue);
+    const { remaining, schemaMissing: hitSchemaMissing } =
+      await remote.executeRemoteMutationsBatch(supabase, activeUserId, queue);
 
     replaceSyncQueue(remaining);
 
@@ -101,14 +134,28 @@ export async function flushSyncQueueNow(): Promise<void> {
 }
 
 /**
- * Đặt lịch đẩy hàng đợi sau khoảng trễ ngắn (debounce 2 giây) để gom nhiều thao tác liên tiếp
+ * Đặt lịch đẩy hàng đợi thông minh theo cửa sổ tối đa (Max-Wait Window):
+ * Không lùi vô hạn khi video chạy liên tục, nhưng tự rút ngắn ngay lập tức nếu có thao tác ưu tiên cao (2s)
  */
-function scheduleFlush(): void {
+function scheduleFlush(delayMs: number): void {
   if (!activeUserId) return;
-  if (flushTimer) clearTimeout(flushTimer);
+  const targetAt = Date.now() + delayMs;
+
+  // Giữ nguyên bộ hẹn giờ hiện tại nếu nó sắp nổ sớm hơn mốc mới
+  if (flushTimer && flushScheduledForAt > 0 && flushScheduledForAt <= targetAt) {
+    return;
+  }
+
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+  }
+
+  flushScheduledForAt = targetAt;
   flushTimer = setTimeout(() => {
+    flushTimer = null;
+    flushScheduledForAt = 0;
     void flushSyncQueueNow();
-  }, DEBOUNCE_FLUSH_MS);
+  }, delayMs);
 }
 
 /**
@@ -196,7 +243,7 @@ export function startSyncEngineForUser(userId: string): void {
     if (!activeUserId) return;
     const queue = enqueueSyncMutation(mutation);
     updateStatus({ pendingCount: queue.length });
-    scheduleFlush();
+    scheduleFlush(resolveMutationFlushDelayMs(mutation));
   });
 
   const handleOnline = () => {
@@ -214,12 +261,18 @@ export function startSyncEngineForUser(userId: string): void {
     }
   };
 
+  const handlePageHide = () => {
+    void flushSyncQueueNow();
+  };
+
   window.addEventListener('online', handleOnline);
+  window.addEventListener('pagehide', handlePageHide);
   document.addEventListener('visibilitychange', handleVisibility);
 
   engineCleanup = () => {
     unsubscribeMutations();
     window.removeEventListener('online', handleOnline);
+    window.removeEventListener('pagehide', handlePageHide);
     document.removeEventListener('visibilitychange', handleVisibility);
   };
 
@@ -234,6 +287,7 @@ export function stopSyncEngine(options: { clearQueue?: boolean } = { clearQueue:
   if (flushTimer) {
     clearTimeout(flushTimer);
     flushTimer = null;
+    flushScheduledForAt = 0;
   }
   if (engineCleanup) {
     engineCleanup();

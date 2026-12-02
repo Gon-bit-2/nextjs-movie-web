@@ -1,7 +1,18 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+
+/**
+ * Cô lập danh sách phần tử con (Server VirtualInstance trong React 19.2) khỏi các lần re-render trạng thái cuộn ngang
+ */
+const MemoizedRailItems = memo(function MemoizedRailItems({
+  children,
+}: {
+  children: ReactNode;
+}) {
+  return <>{children}</>;
+});
 
 interface HorizontalRailProps {
   children: ReactNode;
@@ -184,7 +195,7 @@ export default function HorizontalRail({
             : 'cursor-grab snap-x snap-mandatory'
         }`}
       >
-        {children}
+        <MemoizedRailItems>{children}</MemoizedRailItems>
       </div>
 
       {/* Nút cuộn phải nổi ở mép phải */}

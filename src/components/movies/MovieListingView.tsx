@@ -102,7 +102,7 @@ export default function MovieListingView({
               key={movie._id}
               movie={movie}
               variant="poster"
-              priority={index < 6}
+              priority={index < 4}
             />
           ))}
           <LoadMore

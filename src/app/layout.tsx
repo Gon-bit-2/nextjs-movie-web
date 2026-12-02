@@ -5,10 +5,14 @@ import './globals.css';
 import Header from '@/components/layout/Header';
 import Footer from '@/components/layout/Footer';
 import MobileBottomNav from '@/components/layout/MobileBottomNav';
+import IntentPrefetcher from '@/components/common/IntentPrefetcher';
 import { AuthProvider } from '@/components/auth/AuthProvider';
 import { getCountries, getGenres } from '@/lib/services/movie';
 import { getSiteUrl } from '@/lib/config/site';
+import { createExtensionCleanupInlineScript } from '@/lib/dom/extension-attributes';
 import { FALLBACK_GENRES, FEATURED_COUNTRIES } from '@/config/navigation';
+
+const EXTENSION_CLEANUP_SCRIPT = createExtensionCleanupInlineScript();
 
 const beVietnamPro = Be_Vietnam_Pro({
   variable: '--font-be-vietnam',
@@ -52,9 +56,9 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  // Mở sẵn kết nối TLS/DNS tới CDN ảnh phim ngay từ gói HTML đầu tiên
-  preconnect('https://phimimg.com', { crossOrigin: 'anonymous' });
-  preconnect('https://image.tmdb.org', { crossOrigin: 'anonymous' });
+  // Mở sẵn kết nối TLS/DNS tới CDN ảnh phim ngay từ gói HTML đầu tiên (không ép anonymous CORS để khớp thẻ Poster)
+  preconnect('https://phimimg.com');
+  preconnect('https://image.tmdb.org');
   prefetchDNS('https://phimapi.com');
 
   const [genresRaw, countriesRaw] = await Promise.all([getGenres(), getCountries()]);
@@ -70,10 +74,19 @@ export default async function RootLayout({
 
   return (
     <html lang="vi" className="dark" suppressHydrationWarning>
+      <head suppressHydrationWarning>
+        <script
+          id="phimhay-ext-hygiene"
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: EXTENSION_CLEANUP_SCRIPT }}
+        />
+      </head>
       <body
+        suppressHydrationWarning
         className={`${beVietnamPro.variable} ${oswald.variable} bg-[#0A0A0D] text-[#F2F2F5] antialiased`}
       >
         <AuthProvider>
+          <IntentPrefetcher />
           <Header genres={genres} countries={countries} />
           <main className="min-h-screen pb-16 lg:pb-0">{children}</main>
           <Footer genres={genres.slice(0, 8)} countries={countries.slice(0, 8)} />

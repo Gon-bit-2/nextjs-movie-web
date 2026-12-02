@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw, X } from 'lucide-react';
 import { formatDurationTime } from './useVidstackHls';
 
@@ -21,21 +21,28 @@ export default function ResumePrompt({
   onDismiss,
 }: ResumePromptProps) {
   const [countdown, setCountdown] = useState(5);
+  const onResumeRef = useRef(onResume);
+  const hasTriggeredRef = useRef(false);
 
   useEffect(() => {
-    const interval = window.setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(interval);
-          onResume();
-          return 0;
-        }
-        return prev - 1;
-      });
+    onResumeRef.current = onResume;
+  }, [onResume]);
+
+  useEffect(() => {
+    if (countdown <= 0) {
+      if (!hasTriggeredRef.current) {
+        hasTriggeredRef.current = true;
+        onResumeRef.current();
+      }
+      return undefined;
+    }
+
+    const timer = window.setTimeout(() => {
+      setCountdown((prev) => Math.max(0, prev - 1));
     }, 1000);
 
-    return () => window.clearInterval(interval);
-  }, [onResume]);
+    return () => window.clearTimeout(timer);
+  }, [countdown]);
 
   return (
     <div

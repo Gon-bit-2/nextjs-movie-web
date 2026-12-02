@@ -11,6 +11,8 @@ interface MovieCardProps {
   /** Tương thích với prop cũ */
   type?: 'poster' | 'backdrop';
   priority?: boolean;
+  /** Nạp sớm ảnh hàng đầu tiên mà không tạo thẻ <link rel="preload"> gây cảnh báo thừa */
+  eager?: boolean;
 }
 
 /**
@@ -21,6 +23,7 @@ export default function MovieCard({
   variant,
   type,
   priority = false,
+  eager = false,
 }: MovieCardProps) {
   const resolvedVariant =
     variant ?? (type === 'backdrop' ? 'landscape' : 'poster');
@@ -36,6 +39,8 @@ export default function MovieCard({
     <article className="group flex flex-col">
       <Link
         href={`/phim/${movie.slug}`}
+        prefetch={false}
+        data-prefetch="intent"
         draggable={false}
         className={`relative block w-full overflow-hidden rounded-[10px] border border-white/10 bg-[#14141A] transition duration-300 group-hover:-translate-y-1 group-hover:border-white/25 group-hover:shadow-[0_14px_34px_rgba(0,0,0,0.65)] ${
           isPoster ? 'aspect-[2/3]' : 'aspect-video'
@@ -47,6 +52,7 @@ export default function MovieCard({
           fill
           draggable={false}
           priority={priority}
+          loading={priority ? undefined : eager ? 'eager' : undefined}
           sizes={
             isPoster
               ? '(max-width: 640px) 46vw, (max-width: 1024px) 28vw, 18vw'
@@ -91,7 +97,12 @@ export default function MovieCard({
 
       {/* Tên phim & siêu dữ liệu thật bên dưới ảnh */}
       <div className="mt-2.5 px-0.5">
-        <Link href={`/phim/${movie.slug}`} className="block">
+        <Link
+          href={`/phim/${movie.slug}`}
+          prefetch={false}
+          data-prefetch="intent"
+          className="block"
+        >
           <h3 className="line-clamp-1 text-sm font-semibold text-[#F2F2F5] transition group-hover:text-[#E50914]">
             {movie.name}
           </h3>

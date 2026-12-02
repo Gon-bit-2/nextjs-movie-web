@@ -105,10 +105,14 @@ export default function HeroBanner({ movies }: HeroBannerProps) {
         <div className="absolute inset-0 bg-linear-to-r from-[#0A0A0D]/95 via-[#0A0A0D]/55 to-transparent" />
       </div>
 
-      {/* Vệt sáng máy chiếu đỏ điện ảnh phía sau nội dung */}
+      {/* Vệt sáng máy chiếu đỏ điện ảnh phía sau nội dung (radial-gradient thuần CSS tốn 0 GPU filter) */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute bottom-12 left-0 h-72 w-72 rounded-full bg-[#E50914]/15 blur-[120px] md:h-96 md:w-96"
+        style={{
+          background:
+            'radial-gradient(circle, rgba(229, 9, 20, 0.2) 0%, rgba(229, 9, 20, 0) 70%)',
+        }}
+        className="pointer-events-none absolute -bottom-10 -left-10 h-80 w-80 md:h-[460px] md:w-[460px]"
       />
 
       {/* Nội dung thông tin phim */}
@@ -165,6 +169,8 @@ export default function HeroBanner({ movies }: HeroBannerProps) {
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <Link
               href={`/xem-phim/${movie.slug}`}
+              prefetch={false}
+              data-prefetch="intent"
               className="font-display inline-flex items-center gap-2 rounded-lg bg-[#E50914] px-6 py-3 text-base font-semibold tracking-wider text-white uppercase shadow-[0_8px_28px_rgba(229,9,20,0.45)] transition hover:bg-[#f40612] hover:shadow-[0_10px_36px_rgba(229,9,20,0.65)] md:px-7"
             >
               <Play className="h-5 w-5 fill-white" />
@@ -173,6 +179,8 @@ export default function HeroBanner({ movies }: HeroBannerProps) {
 
             <Link
               href={`/phim/${movie.slug}`}
+              prefetch={false}
+              data-prefetch="intent"
               className="inline-flex items-center gap-2 rounded-lg border border-white/20 bg-white/10 px-5 py-3 text-sm font-semibold text-white backdrop-blur-md transition hover:border-white/35 hover:bg-white/20"
             >
               <Info className="h-4 w-4" />

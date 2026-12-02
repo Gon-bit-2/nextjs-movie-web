@@ -4,14 +4,30 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Clock, Loader2, Search, Star, Trash2, X } from 'lucide-react';
-import { searchMoviesAction } from '@/app/actions/movie';
 import { getImageUrl, getMovieScore } from '@/lib/services/movie';
-import { usePersonalization } from '@/hooks/usePersonalization';
+import { useRecentSearches } from '@/hooks/usePersonalization';
 import ImageWithFallback from '@/components/common/ImageWithFallback';
 import type { Movie } from '@/types';
 
+const MAX_SEARCH_CACHE_ENTRIES = 40;
+const searchMemoryCache = new Map<string, Movie[]>();
+
 /**
- * Hộp thoại tìm kiếm nhanh kiểu Command Palette (mở bằng Ctrl+K, Cmd+K hoặc phím /)
+ * Lưu kết quả tìm kiếm vào bộ nhớ đệm LRU nhẹ trong RAM để gõ lại từ khóa cũ phản hồi 0ms
+ */
+function rememberSearchResultsInRam(key: string, items: Movie[]): void {
+  if (searchMemoryCache.size >= MAX_SEARCH_CACHE_ENTRIES) {
+    const oldest = searchMemoryCache.keys().next().value;
+    if (oldest !== undefined) {
+      searchMemoryCache.delete(oldest);
+    }
+  }
+  searchMemoryCache.set(key, items);
+}
+
+/**
+ * Hộp thoại tìm kiếm nhanh kiểu Command Palette (mở bằng Ctrl+K, Cmd+K hoặc phím /):
+ * Sử dụng GET /api/movies/search có HTTP Cache + AbortController + RAM Cache 0ms
  */
 export default function HeaderSearch() {
   const router = useRouter();
@@ -21,7 +37,7 @@ export default function HeaderSearch() {
   const [isLoading, setIsLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const requestIdRef = useRef(0);
-  const { recentSearches, rememberSearch, clearSearches } = usePersonalization();
+  const { recentSearches, rememberSearch, clearSearches } = useRecentSearches();
 
   // Đăng ký phím tắt Ctrl+K / Cmd+K / phím / và Esc
   useEffect(() => {
@@ -56,31 +72,56 @@ export default function HeaderSearch() {
     }
   }, [isOpen]);
 
-  // Tìm kiếm gợi ý có debounce 300ms
+  // Tìm kiếm gợi ý qua HTTP GET có debounce 200ms và tự hủy request cũ ngay khi gõ ký tự mới
   useEffect(() => {
     const clean = keyword.trim();
-    if (clean.length < 2) {
-      return;
+    const cacheKey = clean.toLowerCase();
+    if (clean.length < 2 || searchMemoryCache.has(cacheKey)) {
+      return undefined;
     }
 
+    let controller: AbortController | null = null;
     const timer = window.setTimeout(async () => {
       const reqId = requestIdRef.current + 1;
       requestIdRef.current = reqId;
+      controller = new AbortController();
       setIsLoading(true);
 
-      const items = await searchMoviesAction(clean, 8);
-      if (reqId !== requestIdRef.current) return;
+      try {
+        const res = await fetch(
+          `/api/movies/search?keyword=${encodeURIComponent(clean)}&limit=8`,
+          { signal: controller.signal },
+        );
+        if (!res.ok) throw new Error('Search request failed');
+        const payload = (await res.json()) as { items?: Movie[] };
+        const items = Array.isArray(payload.items) ? payload.items : [];
+        rememberSearchResultsInRam(cacheKey, items);
 
-      setResults(items);
-      setIsLoading(false);
-    }, 300);
+        if (reqId === requestIdRef.current) {
+          setResults(items);
+          setIsLoading(false);
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        if (reqId === requestIdRef.current) {
+          setResults([]);
+          setIsLoading(false);
+        }
+      }
+    }, 200);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller?.abort();
+    };
   }, [keyword]);
 
   const cleanKeyword = keyword.trim();
-  const visibleResults = cleanKeyword.length >= 2 ? results : [];
-  const showLoading = cleanKeyword.length >= 2 && isLoading;
+  const cachedItems =
+    cleanKeyword.length >= 2 ? searchMemoryCache.get(cleanKeyword.toLowerCase()) : undefined;
+  const visibleResults =
+    cleanKeyword.length >= 2 ? (cachedItems ?? results) : [];
+  const showLoading = cleanKeyword.length >= 2 && cachedItems === undefined && isLoading;
 
   /**
    * Điều hướng tới trang kết quả tìm kiếm đầy đủ và lưu lịch sử
@@ -171,7 +212,7 @@ export default function HeaderSearch() {
 
             {/* Khu vực kết quả / lịch sử */}
             <div className="max-h-[62vh] overflow-y-auto p-3">
-              {keyword.trim().length < 2 ? (
+              {cleanKeyword.length < 2 ? (
                 recentSearches.length > 0 ? (
                   <div>
                     <div className="mb-2 flex items-center justify-between px-2">
@@ -219,6 +260,8 @@ export default function HeaderSearch() {
                       <Link
                         key={movie._id}
                         href={`/phim/${movie.slug}`}
+                        prefetch={false}
+                        data-prefetch="intent"
                         onClick={closePalette}
                         className="flex items-center gap-3 rounded-xl p-2 transition hover:bg-[#1E1E26]"
                       >
@@ -260,12 +303,12 @@ export default function HeaderSearch() {
                     onClick={() => executeSearch(keyword)}
                     className="mt-2 w-full rounded-xl border border-white/10 bg-[#0A0A0D] py-2.5 text-center text-xs font-semibold text-white transition hover:border-[#E50914]/50 hover:text-[#E50914]"
                   >
-                    Xem toàn bộ kết quả cho &ldquo;{keyword.trim()}&rdquo;
+                    Xem toàn bộ kết quả cho &ldquo;{cleanKeyword}&rdquo;
                   </button>
                 </div>
               ) : (
                 <p className="py-10 text-center text-sm text-[#9A9AA8]">
-                  Không tìm thấy phim phù hợp với &ldquo;{keyword.trim()}&rdquo;.
+                  Không tìm thấy phim phù hợp với &ldquo;{cleanKeyword}&rdquo;.
                 </p>
               )}
             </div>

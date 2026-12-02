@@ -5,29 +5,18 @@ import { usePathname } from 'next/navigation';
 import { Bookmark, Compass, Home, PlayCircle, User as UserIcon } from 'lucide-react';
 import { buildAuthHref } from '@/lib/auth/redirect';
 import { useAuth } from '@/hooks/useAuth';
-import { usePersonalization } from '@/hooks/usePersonalization';
+import { useLatestWatchHref } from '@/hooks/usePersonalization';
 import UserAvatar from '@/components/auth/UserAvatar';
 
 /**
- * Thanh điều hướng dưới đáy màn hình dành riêng cho thiết bị di động (< 1024px) tích hợp tab Tài khoản
+ * Nội dung thanh điều hướng di động tách riêng sau nhánh kiểm tra route:
+ * Đảm bảo trang /xem-phim/[slug] tốn 0 listener & 0 lần re-render ngầm khi lưu tiến độ video
  */
-export default function MobileBottomNav() {
-  const pathname = usePathname();
-  const { watchProgress } = usePersonalization();
+function MobileBottomNavBar({ pathname }: { pathname: string }) {
+  const latestWatchHref = useLatestWatchHref();
   const { user, displayName, avatarUrl } = useAuth();
 
-  // Không hiện bottom-nav khi đang xem video toàn tập trung
-  if (pathname.startsWith('/xem-phim/')) {
-    return null;
-  }
-
-  const latestWatch = watchProgress[0];
-  const watchHref = latestWatch
-    ? `/xem-phim/${latestWatch.slug}?tap=${latestWatch.episodeIndex + 1}${
-        latestWatch.serverIndex !== undefined ? `&server=${latestWatch.serverIndex + 1}` : ''
-      }`
-    : '/danh-sach/phim-chieu-rap';
-
+  const watchHref = latestWatchHref ?? '/danh-sach/phim-chieu-rap';
   const accountHref = user ? '/tai-khoan' : buildAuthHref('/dang-nhap', pathname);
   const isAccountActive =
     pathname === '/tai-khoan' ||
@@ -49,7 +38,7 @@ export default function MobileBottomNav() {
     },
     {
       href: watchHref,
-      label: latestWatch ? 'Xem tiếp' : 'Chiếu rạp',
+      label: latestWatchHref ? 'Xem tiếp' : 'Chiếu rạp',
       icon: PlayCircle,
       active: false,
     },
@@ -94,4 +83,18 @@ export default function MobileBottomNav() {
       </div>
     </nav>
   );
+}
+
+/**
+ * Thanh điều hướng dưới đáy màn hình dành riêng cho thiết bị di động (< 1024px) tích hợp tab Tài khoản
+ */
+export default function MobileBottomNav() {
+  const pathname = usePathname();
+
+  // Không gắn bất kỳ hook theo dõi store nào khi đang xem video toàn tập trung
+  if (pathname.startsWith('/xem-phim/')) {
+    return null;
+  }
+
+  return <MobileBottomNavBar pathname={pathname} />;
 }

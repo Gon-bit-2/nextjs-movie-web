@@ -32,7 +32,7 @@ export const DEFAULT_PLAYER_PREFS: PlayerPreferences = {
 };
 
 export type PersonalizationMutation =
-  | { kind: 'upsert_progress'; item: MovieProgress }
+  | { kind: 'upsert_progress'; item: MovieProgress; urgent?: boolean }
   | { kind: 'delete_progress_movie'; slug: string; timestamp: number }
   | { kind: 'delete_progress_episode'; slug: string; episodeIndex: number; timestamp: number }
   | { kind: 'clear_all_progress'; timestamp: number }
@@ -228,10 +228,15 @@ export function getWatchedEpisodeMap(slug: string): Record<number, MovieProgress
   return map;
 }
 
+const cleanedLegacyProgressKeys = new Set<string>();
+
 /**
  * Lưu tiến độ xem của một tập phim vào một nguồn duy nhất và đẩy vào hàng đợi đồng bộ
  */
-export function saveWatchProgress(progress: MovieProgress): void {
+export function saveWatchProgress(
+  progress: MovieProgress,
+  options?: { urgent?: boolean },
+): void {
   const isCompleted =
     Boolean(progress.completed) ||
     Boolean(
@@ -254,14 +259,25 @@ export function saveWatchProgress(progress: MovieProgress): void {
   ].slice(0, MAX_PROGRESS_ITEMS);
 
   writeStorageValue(WATCH_PROGRESS_KEY, next);
-  notifyMutation({ kind: 'upsert_progress', item: normalized });
+  notifyMutation({
+    kind: 'upsert_progress',
+    item: normalized,
+    urgent: Boolean(options?.urgent || isCompleted),
+  });
 
-  // Dọn key cũ để không lưu trùng lặp hai nơi
+  // Dọn key cũ tối đa 1 lần mỗi tập trong phiên để tránh gọi removeItem lặp lại mỗi 5 giây
   if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.removeItem(`watch-progress-${progress.slug}-${progress.episodeIndex}`);
-    } catch {
-      // Bỏ qua nếu trình duyệt chặn storage
+    const legacyKey = `watch-progress-${progress.slug}-${progress.episodeIndex}`;
+    if (window.localStorage.length === 0) {
+      cleanedLegacyProgressKeys.clear();
+    }
+    if (!cleanedLegacyProgressKeys.has(legacyKey)) {
+      cleanedLegacyProgressKeys.add(legacyKey);
+      try {
+        window.localStorage.removeItem(legacyKey);
+      } catch {
+        // Bỏ qua nếu trình duyệt chặn storage
+      }
     }
   }
 }
