@@ -16,23 +16,11 @@ import WatchSimilarSidebar, {
   WatchSimilarSidebarSkeleton,
 } from '@/components/player/WatchSimilarSidebar';
 
-// Lưu đệm tĩnh cấp Full Route 30 phút cho trang xem phim (đọc ?tap=&server=&t= ở phía Client để không bị ép Dynamic SSR)
-export const revalidate = 1800;
+// Kết xuất động từ bộ đệm RAM có hạn cứng để không bao giờ phát thiếu tập mới ra mắt qua đêm
+export const dynamic = 'force-dynamic';
 
 interface WatchPageProps {
   params: Promise<{ slug: string }>;
-}
-
-/**
- * Dựng sẵn (SSG) trang xem phim cho các tác phẩm nổi bật nhất trên trang chủ ngay lúc build
- */
-export async function generateStaticParams() {
-  try {
-    const home = await getHomeMovies();
-    return (home?.items ?? []).slice(0, 12).map((movie) => ({ slug: movie.slug }));
-  } catch {
-    return [];
-  }
 }
 
 /**

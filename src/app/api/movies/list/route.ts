@@ -48,7 +48,7 @@ export async function GET(request: NextRequest) {
       { items: combined.slice(0, 24) },
       {
         headers: {
-          'Cache-Control': 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600',
+          'Cache-Control': 'public, max-age=60, s-maxage=180, stale-while-revalidate=300',
         },
       },
     );
@@ -88,8 +88,8 @@ export async function GET(request: NextRequest) {
       headers: {
         'Cache-Control':
           type === 'search'
-            ? 'public, max-age=60, s-maxage=300, stale-while-revalidate=900'
-            : 'public, max-age=120, s-maxage=1800, stale-while-revalidate=3600',
+            ? 'public, max-age=30, s-maxage=120, stale-while-revalidate=180'
+            : 'public, max-age=60, s-maxage=180, stale-while-revalidate=300',
       },
     },
   );

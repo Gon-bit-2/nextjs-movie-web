@@ -2,6 +2,8 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // Giới hạn trần stale-while-revalidate tối đa 15 phút thay vì mặc định 365 ngày của Next.js
+  expireTime: 900,
   images: {
     // Ưu tiên nén WebP thay vì AVIF để tăng tốc xử lý ảnh mới gấp 8-10 lần CPU khi cache lạnh
     formats: ['image/webp'],
@@ -38,6 +40,11 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     optimizePackageImports: ['lucide-react', '@supabase/supabase-js'],
+    // Giữ gói RSC prefetch khi rê chuột nóng trong 60s để chuyển trang 0ms nhưng tự hết hạn sau 1-3 phút
+    staleTimes: {
+      dynamic: 60,
+      static: 180,
+    },
   },
 };
 

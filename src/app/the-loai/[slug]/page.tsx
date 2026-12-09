@@ -9,7 +9,7 @@ import { parseListFilters } from '@/lib/services/filters';
 import { getGenreLabel } from '@/config/navigation';
 import MovieListingView from '@/components/movies/MovieListingView';
 
-export const revalidate = 1800;
+export const dynamic = 'force-dynamic';
 
 interface GenrePageProps {
   params: Promise<{ slug: string }>;

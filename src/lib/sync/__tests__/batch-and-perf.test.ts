@@ -29,6 +29,8 @@ import {
   createExtensionCleanupInlineScript,
   installExtensionAttributeCleaner,
 } from '@/lib/dom/extension-attributes';
+import { createBoundedSwrFetcher } from '@/lib/services/movie';
+import { shouldRefreshIdleCatalogSession } from '@/components/common/IntentPrefetcher';
 import type { Movie } from '@/types';
 
 const SAMPLE_MOVIE: Movie = {
@@ -267,5 +269,98 @@ describe('Kiểm thử tối ưu hiệu năng: Proxy 0-RTT, Store O(1) & Batch S
     expect(anchor.hasAttribute('bis_skin_checked')).toBe(false);
 
     anchor.remove();
+  });
+
+  it('bộ đệm 2 ngưỡng trả 0ms khi tươi, làm mới ngầm khi ấm, và BẮT BUỘC tải danh sách mới ở lần truy cập đầu tiên ngày hôm sau', async () => {
+    let fakeNow = 1_000_000_000;
+    let version = 1;
+    let shouldFail = false;
+
+    const loader = vi.fn(async (url: string) => {
+      if (shouldFail) return null;
+      const current = version;
+      version += 1;
+      return { url, batch: `day-${current}` };
+    });
+
+    const swr = createBoundedSwrFetcher(loader, () => fakeNow, 50);
+    const policy = { freshSeconds: 180, maxStaleSeconds: 900 };
+
+    // Lần 1 (Ngày hôm trước): nạp mới từ mạng
+    const first = await swr.getOrFetch<{ batch: string }>('https://phimapi.com/v1/api/home', policy);
+    expect(first?.batch).toBe('day-1');
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    // Sau 60 giây (vẫn trong vùng Tươi <= 180s): trả ngay từ RAM, không gọi mạng
+    fakeNow += 60_000;
+    const withinFresh = await swr.getOrFetch<{ batch: string }>(
+      'https://phimapi.com/v1/api/home',
+      policy,
+    );
+    expect(withinFresh?.batch).toBe('day-1');
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    // Sau thêm 200 giây (tổng 260s: vùng Ấm SWR 180s < age <= 900s): trả tức thì bản hiện có và cập nhật ngầm lên day-2
+    fakeNow += 200_000;
+    const warmHit = await swr.getOrFetch<{ batch: string }>(
+      'https://phimapi.com/v1/api/home',
+      policy,
+    );
+    expect(warmHit?.batch).toBe('day-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(loader).toHaveBeenCalledTimes(2);
+
+    // Qua ngày hôm sau (+24 giờ >> maxStaleSeconds 900s):
+    // Lần truy cập ĐẦU TIÊN trong ngày mới KHÔNG ĐƯỢC trả day-2 cũ mà phải đợi và trả ngay day-3 mới nhất
+    fakeNow += 24 * 3600 * 1000;
+    const nextDayFirstVisit = await swr.getOrFetch<{ batch: string }>(
+      'https://phimapi.com/v1/api/home',
+      policy,
+    );
+    expect(nextDayFirstVisit?.batch).toBe('day-3');
+    expect(loader).toHaveBeenCalledTimes(3);
+
+    // Dự phòng an toàn: nếu qua thêm 24 giờ nữa nhưng API thượng nguồn sập tạm thời, vẫn giữ trang sống bằng bản gần nhất
+    fakeNow += 24 * 3600 * 1000;
+    shouldFail = true;
+    const resilientFallback = await swr.getOrFetch<{ batch: string }>(
+      'https://phimapi.com/v1/api/home',
+      policy,
+    );
+    expect(resilientFallback?.batch).toBe('day-3');
+  });
+
+  it('tự động làm mới tab/PWA danh mục khi bước sang ngày mới nhưng tuyệt đối không làm gián đoạn trang đang phát video', () => {
+    const lateNight = new Date(2026, 11, 8, 23, 58, 0).getTime();
+    const earlyNextMorning = new Date(2026, 11, 9, 0, 2, 0).getTime();
+
+    // Chỉ mới 4 phút trôi qua nhưng đã bước sang ngày mới trên Trang chủ -> bắt buộc làm mới
+    expect(
+      shouldRefreshIdleCatalogSession({
+        pathname: '/',
+        lastFreshAt: lateNight,
+        now: earlyNextMorning,
+      }),
+    ).toBe(true);
+
+    // Trong cùng ngày và mới mở 3 phút -> không làm mới thừa
+    const sameDay3Min = new Date(2026, 11, 9, 0, 5, 0).getTime();
+    expect(
+      shouldRefreshIdleCatalogSession({
+        pathname: '/danh-sach/phim-moi',
+        lastFreshAt: earlyNextMorning,
+        now: sameDay3Min,
+      }),
+    ).toBe(false);
+
+    // Đang xem phim (/xem-phim/*) dù qua ngày mới cũng tuyệt đối không tự refresh làm ngắt luồng phát
+    expect(
+      shouldRefreshIdleCatalogSession({
+        pathname: '/xem-phim/thon-phe-tinh-khong',
+        lastFreshAt: lateNight,
+        now: earlyNextMorning + 10 * 3600 * 1000,
+      }),
+    ).toBe(false);
   });
 });

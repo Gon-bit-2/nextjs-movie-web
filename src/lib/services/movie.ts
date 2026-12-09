@@ -1,4 +1,5 @@
 import { cache } from 'react';
+import { unstable_rethrow } from 'next/navigation';
 import type {
   ApiDetailResponse,
   ApiListResponse,
@@ -28,10 +29,40 @@ export { IMAGE_DOMAIN, getImageUrl, getMovieScore, getShortLangLabel, getTmdbIma
 const API_DOMAIN = 'https://phimapi.com';
 export const PLAYER_EMBED_BASE = 'https://player.phimapi.com/player/?url=';
 
-const LIST_REVALIDATE_SECONDS = 1800; // 30 phút cho danh sách phim
-const DETAIL_REVALIDATE_SECONDS = 3600; // 1 giờ cho chi tiết phim để kịp cập nhật tập mới
-const TAXONOMY_REVALIDATE_SECONDS = 86400; // 24 giờ cho danh sách thể loại, quốc gia, năm
-const SEARCH_REVALIDATE_SECONDS = 300; // 5 phút cho tìm kiếm
+/**
+ * Chính sách lưu đệm 2 ngưỡng (Fresh + Max-Stale cứng):
+ * - Trong ngưỡng freshSeconds: trả tức thì 0ms từ RAM.
+ * - Từ freshSeconds đến maxStaleSeconds: trả tức thì 0ms từ RAM đồng thời gọi làm mới ngầm cho lượt sau.
+ * - Vượt quá maxStaleSeconds (ví dụ lần mở web đầu tiên mỗi ngày / sau thời gian nghỉ): HẾT HẠN CỨNG,
+ *   bắt buộc chờ tải dữ liệu mới nhất từ phimapi.com thay vì trả danh sách cũ từ hôm trước như ISR mặc định.
+ */
+export interface BoundedSwrPolicy {
+  freshSeconds: number;
+  maxStaleSeconds: number;
+  /** Cho phép dữ liệu danh mục tĩnh (thể loại/quốc gia) dùng trong các trang tĩnh như /dang-nhap, /_not-found lúc build */
+  allowStaticBuildCache?: boolean;
+}
+
+export const LIST_CACHE_POLICY: BoundedSwrPolicy = {
+  freshSeconds: 180, // 3 phút tươi tuyệt đối
+  maxStaleSeconds: 900, // Quá 15 phút (hoặc qua ngày mới) bắt buộc lấy danh sách mới ngay ở lần mở đầu tiên
+};
+
+export const DETAIL_CACHE_POLICY: BoundedSwrPolicy = {
+  freshSeconds: 300, // 5 phút tươi để chuyển từ trang Chi tiết sang Xem phim đạt 0ms
+  maxStaleSeconds: 1200, // Quá 20 phút bắt buộc kiểm tra tập mới phát sóng
+};
+
+export const TAXONOMY_CACHE_POLICY: BoundedSwrPolicy = {
+  freshSeconds: 3600, // 1 giờ tươi cho thể loại, quốc gia, năm, diễn viên TMDB
+  maxStaleSeconds: 21600, // Tối đa 6 giờ
+  allowStaticBuildCache: true,
+};
+
+export const SEARCH_CACHE_POLICY: BoundedSwrPolicy = {
+  freshSeconds: 120, // 2 phút tươi cho kết quả tìm kiếm
+  maxStaleSeconds: 300, // Tối đa 5 phút
+};
 
 interface RawTaxonomyResponse {
   status?: boolean | string;
@@ -86,69 +117,184 @@ interface RawKeywordsResponse {
 }
 
 const API_FETCH_TIMEOUT_MS = 7000;
+const MAX_SERVER_CACHE_ENTRIES = 500;
 
-/**
- * Bản đồ gộp các request HTTP đang bay trùng URL trong cùng tiến trình để chống nhân bản lưu lượng ra phimapi.com
- */
-const inFlightRequests = new Map<string, Promise<unknown>>();
-
-/**
- * Thực hiện fetch JSON kèm gộp request đồng thời toàn tiến trình (inFlightRequests)
- */
-async function fetchJsonRaw<T>(url: string, revalidate: number, tags: string[]): Promise<T | null> {
-  const existing = inFlightRequests.get(url) as Promise<T | null> | undefined;
-  if (existing) {
-    return existing;
-  }
-
-  const requestPromise = (async (): Promise<T | null> => {
-    try {
-      const res = await fetch(url, {
-        next: { revalidate, tags },
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(API_FETCH_TIMEOUT_MS),
-      });
-
-      if (!res.ok) return null;
-      return (await res.json()) as T;
-    } catch (error) {
-      console.error(`Lỗi khi gọi API ${url}:`, error);
-      return null;
-    } finally {
-      inFlightRequests.delete(url);
-    }
-  })();
-
-  inFlightRequests.set(url, requestPromise);
-  return requestPromise;
+interface ServerCacheEntry {
+  data: unknown;
+  cachedAt: number;
 }
 
 /**
- * Ghi nhớ kết quả JSON theo khóa nguyên thủy (url + revalidate + tags) trong suốt vòng đời 1 request RSC
+ * Tạo bộ nhớ đệm LRU hai ngưỡng (Fresh + Hard Max-Stale) kèm gộp request đồng thời (inFlightRequests):
+ * Khắc phục triệt để nhược điểm của Next.js fetch cache mặc định (vốn luôn trả dữ liệu cũ của ngày hôm trước ở lượt truy cập đầu tiên)
+ */
+export function createBoundedSwrFetcher(
+  networkLoader: (url: string, policy: BoundedSwrPolicy) => Promise<unknown>,
+  nowFn: () => number = () => Date.now(),
+  maxEntries: number = MAX_SERVER_CACHE_ENTRIES,
+) {
+  const memoryCache = new Map<string, ServerCacheEntry>();
+  const inFlight = new Map<string, Promise<unknown>>();
+
+  /**
+   * Ghi kết quả hợp lệ vào bộ đệm LRU có giới hạn số lượng phần tử
+   */
+  const writeCache = (url: string, data: unknown): void => {
+    if (memoryCache.has(url)) {
+      memoryCache.delete(url);
+    } else if (memoryCache.size >= maxEntries) {
+      const oldestKey = memoryCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        memoryCache.delete(oldestKey);
+      }
+    }
+    memoryCache.set(url, { data, cachedAt: nowFn() });
+  };
+
+  /**
+   * Gọi mạng có gộp các truy vấn trùng URL đang bay cùng thời điểm
+   */
+  const revalidateNow = (
+    url: string,
+    policy: BoundedSwrPolicy,
+    fallbackData: unknown = null,
+  ): Promise<unknown> => {
+    const running = inFlight.get(url);
+    if (running) return running;
+
+    const promise = (async () => {
+      try {
+        const fresh = await networkLoader(url, policy);
+        if (fresh !== null && fresh !== undefined) {
+          writeCache(url, fresh);
+          return fresh;
+        }
+        return fallbackData;
+      } catch (error) {
+        unstable_rethrow(error);
+        return fallbackData;
+      } finally {
+        inFlight.delete(url);
+      }
+    })();
+
+    inFlight.set(url, promise);
+    return promise;
+  };
+
+  /**
+   * Đọc dữ liệu theo chính sách 3 vùng: Tươi (0ms) -> Ấm SWR (0ms + làm mới ngầm) -> Hết hạn cứng (tải mới ngay)
+   */
+  const getOrFetch = async <T>(url: string, policy: BoundedSwrPolicy): Promise<T | null> => {
+    const entry = memoryCache.get(url);
+    if (entry) {
+      const ageSeconds = Math.max(0, (nowFn() - entry.cachedAt) / 1000);
+
+      // Vùng 1 (Tươi): phản hồi 0ms từ RAM, không tốn mạng
+      if (ageSeconds <= policy.freshSeconds) {
+        return entry.data as T;
+      }
+
+      // Vùng 2 (Ấm trong phiên ngắn): phản hồi 0ms từ RAM đồng thời cập nhật nền cho lượt kế tiếp
+      if (ageSeconds <= policy.maxStaleSeconds) {
+        void revalidateNow(url, policy, entry.data);
+        return entry.data as T;
+      }
+
+      // Vùng 3 (Quá ngưỡng maxStaleSeconds / lần đầu mở web trong ngày mới):
+      // Bắt buộc chờ dữ liệu mới nhất; chỉ dùng lại bản cũ nếu API thượng nguồn gặp sự cố mạng
+      return (await revalidateNow(url, policy, entry.data)) as T | null;
+    }
+
+    return (await revalidateNow(url, policy, null)) as T | null;
+  };
+
+  /**
+   * Xóa sạch bộ đệm trong RAM (phục vụ kiểm thử hoặc làm mới cưỡng bức)
+   */
+  const clear = (): void => {
+    memoryCache.clear();
+    inFlight.clear();
+  };
+
+  return { getOrFetch, clear };
+}
+
+/**
+ * Tải JSON trực tiếp từ phimapi.com:
+ * - Danh sách phim / chi tiết / tìm kiếm: bắt buộc cache: 'no-store' để bỏ qua .next/cache/fetch-cache lưu phim cũ qua ngày
+ * - Danh mục tĩnh (thể loại, quốc gia): cho phép next.revalidate để các trang khung tĩnh (/dang-nhap, /_not-found) build sạch
+ */
+async function loadRawJsonFromUpstream(url: string, policy: BoundedSwrPolicy): Promise<unknown> {
+  try {
+    const fetchOptions: RequestInit & { next?: { revalidate: number } } =
+      policy.allowStaticBuildCache
+        ? {
+            next: { revalidate: policy.maxStaleSeconds },
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(API_FETCH_TIMEOUT_MS),
+          }
+        : {
+            cache: 'no-store',
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(API_FETCH_TIMEOUT_MS),
+          };
+
+    const res = await fetch(url, fetchOptions);
+
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (error) {
+    unstable_rethrow(error);
+    console.error(`Lỗi khi gọi API ${url}:`, error);
+    return null;
+  }
+}
+
+const serverSwrCache = createBoundedSwrFetcher(loadRawJsonFromUpstream);
+
+/**
+ * Xóa toàn bộ bộ nhớ đệm dữ liệu phim phía server
+ */
+export function clearMovieServerCache(): void {
+  serverSwrCache.clear();
+}
+
+/**
+ * Ghi nhớ kết quả JSON theo khóa nguyên thủy trong suốt vòng đời 1 request RSC
  */
 const fetchJsonPerRequest = cache(
-  async (url: string, revalidate: number, tagsKey: string): Promise<unknown> => {
-    const tags = tagsKey ? tagsKey.split(',') : [];
-    return fetchJsonRaw(url, revalidate, tags);
+  async (
+    url: string,
+    freshSeconds: number,
+    maxStaleSeconds: number,
+    allowStaticBuildCache: boolean,
+  ): Promise<unknown> => {
+    return serverSwrCache.getOrFetch(url, {
+      freshSeconds,
+      maxStaleSeconds,
+      allowStaticBuildCache,
+    });
   },
 );
 
 /**
- * Hàm gọi API trung tâm kết hợp đầy đủ: Next.js Data Cache + RSC Request Memoization + In-Flight Dedupe
+ * Hàm gọi API trung tâm kết hợp: Bounded Two-Window Memory Cache + RSC Request Memoization + In-Flight Dedupe
  */
-async function fetchJson<T>(url: string, revalidate: number, tags: string[]): Promise<T | null> {
-  return (await fetchJsonPerRequest(url, revalidate, tags.join(','))) as T | null;
+async function fetchJson<T>(url: string, policy: BoundedSwrPolicy): Promise<T | null> {
+  return (await fetchJsonPerRequest(
+    url,
+    policy.freshSeconds,
+    policy.maxStaleSeconds,
+    Boolean(policy.allowStaticBuildCache),
+  )) as T | null;
 }
 
 /**
  * Lấy danh sách phim nổi bật trang chủ từ API mới /v1/api/home (ghi nhớ trong suốt vòng render RSC)
  */
 export const getHomeMovies = cache(async (): Promise<ApiListResponse | null> => {
-  const data = await fetchJson<RawListResponse>(
-    `${API_DOMAIN}/v1/api/home`,
-    LIST_REVALIDATE_SECONDS,
-    ['movies', 'movies:home'],
-  );
+  const data = await fetchJson<RawListResponse>(`${API_DOMAIN}/v1/api/home`, LIST_CACHE_POLICY);
   return normalizeListResponse(data);
 });
 
@@ -173,16 +319,14 @@ export async function getNewMovies(
     const params = buildApiFilterParams({ ...filters, page });
     const data = await fetchJson<RawListResponse>(
       `${API_DOMAIN}/v1/api/danh-sach?${params.toString()}`,
-      LIST_REVALIDATE_SECONDS,
-      ['movies', 'movies:new'],
+      LIST_CACHE_POLICY,
     );
     return normalizeListResponse(data);
   }
 
   const data = await fetchJson<RawListResponse>(
     `${API_DOMAIN}/danh-sach/phim-moi-cap-nhat-v3?page=${page}`,
-    LIST_REVALIDATE_SECONDS,
-    ['movies', 'movies:new'],
+    LIST_CACHE_POLICY,
   );
   return normalizeListResponse(data);
 }
@@ -203,10 +347,7 @@ export async function getMoviesByCategory(
       ? `${API_DOMAIN}/v1/api/danh-sach${query ? `?${query}` : ''}`
       : `${API_DOMAIN}/v1/api/danh-sach/${categorySlug}${query ? `?${query}` : ''}`;
 
-  const data = await fetchJson<RawListResponse>(endpoint, LIST_REVALIDATE_SECONDS, [
-    'movies',
-    `category:${categorySlug}`,
-  ]);
+  const data = await fetchJson<RawListResponse>(endpoint, LIST_CACHE_POLICY);
 
   return normalizeListResponse(data);
 }
@@ -222,8 +363,7 @@ export async function getMoviesByGenre(
   const params = buildApiFilterParams({ ...filters, page });
   const data = await fetchJson<RawListResponse>(
     `${API_DOMAIN}/v1/api/the-loai/${genreSlug}?${params.toString()}`,
-    LIST_REVALIDATE_SECONDS,
-    ['movies', `genre:${genreSlug}`],
+    LIST_CACHE_POLICY,
   );
 
   return normalizeListResponse(data);
@@ -240,8 +380,7 @@ export async function getMoviesByCountry(
   const params = buildApiFilterParams({ ...filters, page });
   const data = await fetchJson<RawListResponse>(
     `${API_DOMAIN}/v1/api/quoc-gia/${countrySlug}?${params.toString()}`,
-    LIST_REVALIDATE_SECONDS,
-    ['movies', `country:${countrySlug}`],
+    LIST_CACHE_POLICY,
   );
 
   return normalizeListResponse(data);
@@ -258,8 +397,7 @@ export async function getMoviesByYear(
   const params = buildApiFilterParams({ ...filters, page });
   const data = await fetchJson<RawListResponse>(
     `${API_DOMAIN}/v1/api/nam/${year}?${params.toString()}`,
-    LIST_REVALIDATE_SECONDS,
-    ['movies', `year:${year}`],
+    LIST_CACHE_POLICY,
   );
 
   return normalizeListResponse(data);
@@ -272,8 +410,7 @@ export async function getMoviesByYear(
 export const getMovieDetail = cache(async (slug: string): Promise<ApiDetailResponse | null> => {
   const v1Data = await fetchJson<RawDetailResponse>(
     `${API_DOMAIN}/v1/api/phim/${slug}`,
-    DETAIL_REVALIDATE_SECONDS,
-    ['movies', `movie:${slug}`],
+    DETAIL_CACHE_POLICY,
   );
 
   const normalizedV1 = normalizeDetailResponse(v1Data);
@@ -281,8 +418,7 @@ export const getMovieDetail = cache(async (slug: string): Promise<ApiDetailRespo
 
   const legacyData = await fetchJson<RawDetailResponse>(
     `${API_DOMAIN}/phim/${slug}`,
-    DETAIL_REVALIDATE_SECONDS,
-    ['movies', `movie:${slug}`],
+    DETAIL_CACHE_POLICY,
   );
 
   return normalizeDetailResponse(legacyData);
@@ -294,8 +430,7 @@ export const getMovieDetail = cache(async (slug: string): Promise<ApiDetailRespo
 export const getMoviePeoples = cache(async (slug: string): Promise<MoviePeoplesResponse> => {
   const data = await fetchJson<RawPeoplesResponse>(
     `${API_DOMAIN}/v1/api/phim/${slug}/peoples`,
-    TAXONOMY_REVALIDATE_SECONDS,
-    ['movies', `movie-peoples:${slug}`],
+    TAXONOMY_CACHE_POLICY,
   );
 
   return {
@@ -310,8 +445,7 @@ export const getMoviePeoples = cache(async (slug: string): Promise<MoviePeoplesR
 export const getMovieImages = cache(async (slug: string): Promise<MovieImagesResponse> => {
   const data = await fetchJson<RawImagesResponse>(
     `${API_DOMAIN}/v1/api/phim/${slug}/images`,
-    TAXONOMY_REVALIDATE_SECONDS,
-    ['movies', `movie-images:${slug}`],
+    TAXONOMY_CACHE_POLICY,
   );
 
   return {
@@ -328,8 +462,7 @@ export const getMovieImages = cache(async (slug: string): Promise<MovieImagesRes
 export const getMovieKeywords = cache(async (slug: string): Promise<MovieKeyword[]> => {
   const data = await fetchJson<RawKeywordsResponse>(
     `${API_DOMAIN}/v1/api/phim/${slug}/keywords`,
-    TAXONOMY_REVALIDATE_SECONDS,
-    ['movies', `movie-keywords:${slug}`],
+    TAXONOMY_CACHE_POLICY,
   );
 
   return Array.isArray(data?.data?.keywords) ? data.data.keywords : [];
@@ -341,8 +474,7 @@ export const getMovieKeywords = cache(async (slug: string): Promise<MovieKeyword
 export const getGenres = cache(async (): Promise<Taxonomy[]> => {
   const data = await fetchJson<RawTaxonomyResponse>(
     `${API_DOMAIN}/v1/api/the-loai`,
-    TAXONOMY_REVALIDATE_SECONDS,
-    ['taxonomy', 'genres'],
+    TAXONOMY_CACHE_POLICY,
   );
 
   return Array.isArray(data?.data?.items) ? data.data.items : [];
@@ -354,8 +486,7 @@ export const getGenres = cache(async (): Promise<Taxonomy[]> => {
 export const getCountries = cache(async (): Promise<Taxonomy[]> => {
   const data = await fetchJson<RawTaxonomyResponse>(
     `${API_DOMAIN}/v1/api/quoc-gia`,
-    TAXONOMY_REVALIDATE_SECONDS,
-    ['taxonomy', 'countries'],
+    TAXONOMY_CACHE_POLICY,
   );
 
   return Array.isArray(data?.data?.items) ? data.data.items : [];
@@ -367,8 +498,7 @@ export const getCountries = cache(async (): Promise<Taxonomy[]> => {
 export const getYears = cache(async (): Promise<number[]> => {
   const data = await fetchJson<RawYearResponse>(
     `${API_DOMAIN}/nam-phat-hanh`,
-    TAXONOMY_REVALIDATE_SECONDS,
-    ['taxonomy', 'years'],
+    TAXONOMY_CACHE_POLICY,
   );
 
   if (Array.isArray(data?.data?.items) && data.data.items.length > 0) {
@@ -399,8 +529,7 @@ export async function searchMovies(
 
   const data = await fetchJson<RawListResponse>(
     `${API_DOMAIN}/v1/api/tim-kiem?${params.toString()}`,
-    SEARCH_REVALIDATE_SECONDS,
-    ['movies', 'search'],
+    SEARCH_CACHE_POLICY,
   );
 
   return normalizeListResponse(data);

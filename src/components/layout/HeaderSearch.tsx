@@ -7,22 +7,26 @@ import { Clock, Loader2, Search, Star, Trash2, X } from 'lucide-react';
 import { getImageUrl, getMovieScore } from '@/lib/services/movie';
 import { useRecentSearches } from '@/hooks/usePersonalization';
 import ImageWithFallback from '@/components/common/ImageWithFallback';
+import { MOVIE_CACHE_INVALIDATE_EVENT } from '@/components/common/IntentPrefetcher';
 import type { Movie } from '@/types';
 
 const MAX_SEARCH_CACHE_ENTRIES = 40;
-const searchMemoryCache = new Map<string, Movie[]>();
+const SEARCH_RAM_CACHE_TTL_MS = 5 * 60 * 1000;
+const searchMemoryCache = new Map<string, { ts: number; items: Movie[] }>();
 
 /**
- * Lưu kết quả tìm kiếm vào bộ nhớ đệm LRU nhẹ trong RAM để gõ lại từ khóa cũ phản hồi 0ms
+ * Lưu kết quả tìm kiếm vào bộ nhớ đệm LRU nhẹ trong RAM có gắn dấu thời gian để gõ lại nhanh nhưng không giữ kết quả cũ qua ngày
  */
 function rememberSearchResultsInRam(key: string, items: Movie[]): void {
-  if (searchMemoryCache.size >= MAX_SEARCH_CACHE_ENTRIES) {
+  if (searchMemoryCache.has(key)) {
+    searchMemoryCache.delete(key);
+  } else if (searchMemoryCache.size >= MAX_SEARCH_CACHE_ENTRIES) {
     const oldest = searchMemoryCache.keys().next().value;
     if (oldest !== undefined) {
       searchMemoryCache.delete(oldest);
     }
   }
-  searchMemoryCache.set(key, items);
+  searchMemoryCache.set(key, { ts: Date.now(), items });
 }
 
 /**
@@ -72,12 +76,29 @@ export default function HeaderSearch() {
     }
   }, [isOpen]);
 
-  // Tìm kiếm gợi ý qua HTTP GET có debounce 200ms và tự hủy request cũ ngay khi gõ ký tự mới
+  // Xóa bộ đệm tìm kiếm trong RAM khi phiên duyệt web bước sang ngày mới
+  useEffect(() => {
+    const handleInvalidate = () => {
+      searchMemoryCache.clear();
+    };
+    window.addEventListener(MOVIE_CACHE_INVALIDATE_EVENT, handleInvalidate);
+    return () => window.removeEventListener(MOVIE_CACHE_INVALIDATE_EVENT, handleInvalidate);
+  }, []);
+
+  // Tìm kiếm gợi ý qua HTTP GET có debounce 200ms, TTL 5 phút và tự hủy request cũ ngay khi gõ ký tự mới
   useEffect(() => {
     const clean = keyword.trim();
     const cacheKey = clean.toLowerCase();
-    if (clean.length < 2 || searchMemoryCache.has(cacheKey)) {
+    if (clean.length < 2) {
       return undefined;
+    }
+
+    const existing = searchMemoryCache.get(cacheKey);
+    if (existing) {
+      if (Date.now() - existing.ts < SEARCH_RAM_CACHE_TTL_MS) {
+        return undefined;
+      }
+      searchMemoryCache.delete(cacheKey);
     }
 
     let controller: AbortController | null = null;
@@ -118,7 +139,9 @@ export default function HeaderSearch() {
 
   const cleanKeyword = keyword.trim();
   const cachedItems =
-    cleanKeyword.length >= 2 ? searchMemoryCache.get(cleanKeyword.toLowerCase()) : undefined;
+    cleanKeyword.length >= 2
+      ? searchMemoryCache.get(cleanKeyword.toLowerCase())?.items
+      : undefined;
   const visibleResults =
     cleanKeyword.length >= 2 ? (cachedItems ?? results) : [];
   const showLoading = cleanKeyword.length >= 2 && cachedItems === undefined && isLoading;

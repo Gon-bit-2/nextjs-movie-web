@@ -6,6 +6,7 @@ import { Play, Sparkles, X } from 'lucide-react';
 import MovieCard from '@/components/common/MovieCard';
 import ImageWithFallback from '@/components/common/ImageWithFallback';
 import HorizontalRail from '@/components/common/HorizontalRail';
+import { MOVIE_CACHE_INVALIDATE_EVENT } from '@/components/common/IntentPrefetcher';
 import { getImageUrl } from '@/lib/services/movie';
 import { useAuth } from '@/hooks/useAuth';
 import { usePersonalization } from '@/hooks/usePersonalization';
@@ -188,6 +189,18 @@ export function ForYouRow() {
     return effective.filter(Boolean).slice(0, 2).join(',');
   }, [favoriteGenres, user]);
 
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // Lắng nghe tín hiệu làm mới phiên khi tab/PWA bước sang ngày mới để tải lại kệ gợi ý tươi nhất
+  useEffect(() => {
+    const handleInvalidate = () => {
+      forYouGenreCache.clear();
+      setRefreshTick((n) => n + 1);
+    };
+    window.addEventListener(MOVIE_CACHE_INVALIDATE_EVENT, handleInvalidate);
+    return () => window.removeEventListener(MOVIE_CACHE_INVALIDATE_EVENT, handleInvalidate);
+  }, []);
+
   const cachedPool = genreSignature
     ? (forYouGenreCache.get(genreSignature)?.items ?? null)
     : null;
@@ -196,8 +209,11 @@ export function ForYouRow() {
     if (!genreSignature) return undefined;
 
     const existing = forYouGenreCache.get(genreSignature);
-    if (existing && Date.now() - existing.ts < FOR_YOU_CACHE_TTL_MS) {
-      return undefined;
+    if (existing) {
+      if (Date.now() - existing.ts < FOR_YOU_CACHE_TTL_MS) {
+        return undefined;
+      }
+      forYouGenreCache.delete(genreSignature);
     }
 
     const controller = new AbortController();
@@ -222,7 +238,7 @@ export function ForYouRow() {
     return () => {
       controller.abort();
     };
-  }, [genreSignature]);
+  }, [genreSignature, refreshTick]);
 
   const displayedRecommended = useMemo(() => {
     const pool = cachedPool ?? rawGenreMovies;

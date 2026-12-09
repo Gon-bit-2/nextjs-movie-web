@@ -3,8 +3,8 @@ import { CATEGORY_CONFIG } from '@/config/navigation';
 import { getSiteUrl } from '@/lib/config/site';
 import { getCountries, getGenres, getNewMovies } from '@/lib/services/movie';
 
-// Tái tạo sitemap mỗi 6 giờ
-export const revalidate = 21600;
+// Sinh sitemap động qua bộ đệm RAM để Googlebot luôn đọc danh sách ~240 phim mới nhất mà không dính lỗi static bailout
+export const dynamic = 'force-dynamic';
 
 /**
  * Sinh tệp sitemap.xml động gồm trang tĩnh, danh mục, thể loại, quốc gia và ~240 phim mới nhất

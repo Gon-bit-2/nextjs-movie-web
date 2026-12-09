@@ -18,6 +18,9 @@ interface SmartWatchButtonProps {
   firstEpisodeM3u8?: string;
 }
 
+type PrefetchOptions = NonNullable<Parameters<ReturnType<typeof useRouter>['prefetch']>[1]>;
+const FULL_PREFETCH_OPTIONS = { kind: 'full' } as unknown as PrefetchOptions;
+
 /**
  * Nút Xem phim thông minh:
  * - Tự động hiển thị "Tiếp tục Tập X (mm:ss)" bằng tra cứu Map O(1)
@@ -51,13 +54,19 @@ export default function SmartWatchButton({
     };
 
     if (typeof idleApi.requestIdleCallback === 'function') {
-      const id = idleApi.requestIdleCallback(() => router.prefetch(baseWatchPath), {
-        timeout: 1200,
-      });
+      const id = idleApi.requestIdleCallback(
+        () => router.prefetch(baseWatchPath, FULL_PREFETCH_OPTIONS),
+        {
+          timeout: 1200,
+        },
+      );
       return () => idleApi.cancelIdleCallback?.(id);
     }
 
-    const timer = window.setTimeout(() => router.prefetch(baseWatchPath), 150);
+    const timer = window.setTimeout(
+      () => router.prefetch(baseWatchPath, FULL_PREFETCH_OPTIONS),
+      150,
+    );
     return () => window.clearTimeout(timer);
   }, [baseWatchPath, router]);
 
@@ -68,7 +77,7 @@ export default function SmartWatchButton({
     if (warmedRef.current) return;
     warmedRef.current = true;
 
-    router.prefetch(baseWatchPath);
+    router.prefetch(baseWatchPath, FULL_PREFETCH_OPTIONS);
     void import('@/components/player/VideoPlayer');
     void import('hls.js');
 

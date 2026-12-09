@@ -8,7 +8,7 @@ import {
 import { parseListFilters } from '@/lib/services/filters';
 import MovieListingView from '@/components/movies/MovieListingView';
 
-export const revalidate = 1800;
+export const dynamic = 'force-dynamic';
 
 interface YearPageProps {
   params: Promise<{ year: string }>;

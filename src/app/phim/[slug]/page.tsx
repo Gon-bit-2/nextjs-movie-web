@@ -5,7 +5,6 @@ import type { Metadata } from 'next';
 import { Clock, Globe, Star } from 'lucide-react';
 import type { Episode, MovieDetail } from '@/types';
 import {
-  getHomeMovies,
   getImageUrl,
   getMovieDetail,
   getMovieImages,
@@ -22,23 +21,11 @@ import MovieDetailTabs from '@/components/movies/MovieDetailTabs';
 import LazyMovieCommunitySection from '@/components/movies/LazyMovieCommunitySection';
 import MovieJsonLd from '@/components/seo/MovieJsonLd';
 
-// Lưu đệm tĩnh ISR trang chi tiết phim trong 1 giờ, cập nhật nền mượt mà khi có tập mới
-export const revalidate = 3600;
+// Kết xuất động qua bộ đệm RAM có hạn cứng để luôn hiển thị tập mới nhất ngay lần mở đầu tiên trong ngày
+export const dynamic = 'force-dynamic';
 
 interface MovieDetailProps {
   params: Promise<{ slug: string }>;
-}
-
-/**
- * Dựng sẵn (SSG) các bộ phim nổi bật nhất trên trang chủ ngay lúc build để phản hồi 0ms
- */
-export async function generateStaticParams() {
-  try {
-    const home = await getHomeMovies();
-    return (home?.items ?? []).slice(0, 12).map((movie) => ({ slug: movie.slug }));
-  } catch {
-    return [];
-  }
 }
 
 /**

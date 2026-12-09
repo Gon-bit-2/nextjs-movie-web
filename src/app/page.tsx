@@ -20,8 +20,8 @@ import {
 } from '@/lib/services/ranking';
 import { FALLBACK_GENRES, FEATURED_COUNTRIES } from '@/config/navigation';
 
-// Tái tạo dữ liệu trang chủ mỗi 30 phút
-export const revalidate = 1800;
+// Kết xuất động từ bộ đệm RAM 2 ngưỡng trên server để lượt truy cập đầu tiên mỗi ngày luôn nhận danh sách phim mới nhất
+export const dynamic = 'force-dynamic';
 
 /**
  * Trang chủ PHIMHAY: tải song song API v1 (/v1/api/home và các danh mục chính) kèm 3 bảng xếp hạng Top 10
